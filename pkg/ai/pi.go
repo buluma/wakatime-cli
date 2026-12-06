@@ -56,16 +56,20 @@ type (
 		Arguments map[string]interface{} `json:"arguments"`
 	}
 
+	// piContent is a message's content blocks. Pi writes system messages with plain-string
+	// content, which decodes to a single text block.
+	piContent []piContentBlock
+
 	piMessage struct {
-		Role       string           `json:"role"`
-		Content    []piContentBlock `json:"content"`
-		Provider   string           `json:"provider"`
-		Model      string           `json:"model"`
-		ToolCallID string           `json:"toolCallId"`
-		ToolName   string           `json:"toolName"`
-		Usage      *piUsage         `json:"usage"`
-		IsError    bool             `json:"isError"`
-		Details    json.RawMessage  `json:"details"`
+		Role       string          `json:"role"`
+		Content    piContent       `json:"content"`
+		Provider   string          `json:"provider"`
+		Model      string          `json:"model"`
+		ToolCallID string          `json:"toolCallId"`
+		ToolName   string          `json:"toolName"`
+		Usage      *piUsage        `json:"usage"`
+		IsError    bool            `json:"isError"`
+		Details    json.RawMessage `json:"details"`
 	}
 
 	piLogLine struct {
@@ -81,6 +85,31 @@ type (
 		Arguments map[string]interface{}
 	}
 )
+
+// UnmarshalJSON accepts content as an array of blocks, a plain string, or null.
+func (c *piContent) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*c = nil
+
+		return nil
+	}
+
+	var text string
+	if err := json.Unmarshal(data, &text); err == nil {
+		*c = piContent{{Type: "text", Text: text}}
+
+		return nil
+	}
+
+	var blocks []piContentBlock
+	if err := json.Unmarshal(data, &blocks); err != nil {
+		return err
+	}
+
+	*c = blocks
+
+	return nil
+}
 
 var piSuccessPathPattern = regexp.MustCompile(`(?i)\b(?:in|to)\s+([~/A-Za-z]:[^\s]+|/[^\s]+)`)
 
