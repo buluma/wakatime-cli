@@ -393,10 +393,12 @@ func TestWithDetection_DetectsEachFileOncePerBatch(t *testing.T) {
 
 	var got []heartbeat.Heartbeat
 
-	h := withDetection(Config{}, countingDetect)(func(_ context.Context, hh []heartbeat.Heartbeat) ([]heartbeat.Result, error) {
+	next := func(_ context.Context, hh []heartbeat.Heartbeat) ([]heartbeat.Result, error) {
 		got = hh
 		return []heartbeat.Result{{Status: 201}}, nil
-	})
+	}
+
+	h := withDetection(Config{}, countingDetect)(next)
 
 	_, err := h(t.Context(), []heartbeat.Heartbeat{goFile, goFile, goFile, sameFileOtherLanguage})
 	require.NoError(t, err)
