@@ -36,6 +36,15 @@ type DependencyParser interface {
 // inside the entity file of heartbeats of type FileType. Will prioritize
 // local file if available.
 func WithDetection(c Config) heartbeat.HandleOption {
+	return withDetection(c, Detect)
+}
+
+// withDetection takes the detect function as a parameter so tests can count
+// how often files are parsed.
+func withDetection(
+	c Config,
+	detect func(context.Context, string, heartbeat.Language) ([]string, error),
+) heartbeat.HandleOption {
 	return func(next heartbeat.Handle) heartbeat.Handle {
 		return func(ctx context.Context, hh []heartbeat.Heartbeat) ([]heartbeat.Result, error) {
 			logger := log.Extract(ctx)
@@ -104,9 +113,6 @@ func WithDetection(c Config) heartbeat.HandleOption {
 		}
 	}
 }
-
-// detect is Detect, swappable in tests to count how often files are parsed.
-var detect = Detect
 
 // Detect parses the dependencies from a heartbeat file of a specific language.
 func Detect(ctx context.Context, filepath string, language heartbeat.Language) ([]string, error) {

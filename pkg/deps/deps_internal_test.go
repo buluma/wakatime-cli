@@ -377,13 +377,10 @@ func TestParserReadErrors(t *testing.T) {
 }
 
 func TestWithDetection_DetectsEachFileOncePerBatch(t *testing.T) {
-	original := detect
-	t.Cleanup(func() { detect = original })
-
 	calls := make(map[string]int)
-	detect = func(ctx context.Context, filepath string, language heartbeat.Language) ([]string, error) {
+	countingDetect := func(ctx context.Context, filepath string, language heartbeat.Language) ([]string, error) {
 		calls[filepath+"|"+language.String()]++
-		return original(ctx, filepath, language)
+		return Detect(ctx, filepath, language)
 	}
 
 	goFile := heartbeat.Heartbeat{
@@ -396,7 +393,7 @@ func TestWithDetection_DetectsEachFileOncePerBatch(t *testing.T) {
 
 	var got []heartbeat.Heartbeat
 
-	h := WithDetection(Config{})(func(_ context.Context, hh []heartbeat.Heartbeat) ([]heartbeat.Result, error) {
+	h := withDetection(Config{}, countingDetect)(func(_ context.Context, hh []heartbeat.Heartbeat) ([]heartbeat.Result, error) {
 		got = hh
 		return []heartbeat.Result{{Status: 201}}, nil
 	})
