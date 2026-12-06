@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/wakatime/wakatime-cli/pkg/heartbeat"
+
 	"github.com/alecthomas/chroma/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -372,4 +374,47 @@ func TestParserReadErrors(t *testing.T) {
 			assert.Contains(t, err.Error(), "failed to read:")
 		})
 	}
+}
+
+func TestWithDetection_DetectsEachFileOncePerBatch(t *testing.T) {
+	original := detect
+	t.Cleanup(func() { detect = original })
+
+	calls := make(map[string]int)
+	detect = func(ctx context.Context, filepath string, language heartbeat.Language) ([]string, error) {
+		calls[filepath+"|"+language.String()]++
+		return original(ctx, filepath, language)
+	}
+
+	goFile := heartbeat.Heartbeat{
+		Entity:     "testdata/golang_minimal.go",
+		EntityType: heartbeat.FileType,
+		Language:   heartbeat.PointerTo("Go"),
+	}
+	sameFileOtherLanguage := goFile
+	sameFileOtherLanguage.Language = heartbeat.PointerTo("Python")
+
+	var got []heartbeat.Heartbeat
+
+	h := WithDetection(Config{})(func(_ context.Context, hh []heartbeat.Heartbeat) ([]heartbeat.Result, error) {
+		got = hh
+		return []heartbeat.Result{{Status: 201}}, nil
+	})
+
+	_, err := h(t.Context(), []heartbeat.Heartbeat{goFile, goFile, goFile, sameFileOtherLanguage})
+	require.NoError(t, err)
+
+	assert.Equal(t, map[string]int{
+		"testdata/golang_minimal.go|Go":     1,
+		"testdata/golang_minimal.go|Python": 1,
+	}, calls)
+
+	expected := []string{"os", "github.com/wakatime/wakatime-cli/pkg/heartbeat"}
+	for i := range 3 {
+		assert.Equal(t, expected, got[i].Dependencies)
+	}
+
+	// Each heartbeat owns its slice, so changing one cannot leak into another.
+	got[0].Dependencies[0] = "changed"
+	assert.Equal(t, expected, got[1].Dependencies)
 }

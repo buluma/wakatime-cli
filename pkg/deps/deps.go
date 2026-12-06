@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"runtime/debug"
+	"slices"
 
 	"github.com/wakatime/wakatime-cli/pkg/heartbeat"
 	"github.com/wakatime/wakatime-cli/pkg/log"
@@ -40,6 +41,16 @@ func WithDetection(c Config) heartbeat.HandleOption {
 			logger := log.Extract(ctx)
 			// logger.Debugln("execute dependency detection")
 
+			// A batch can hold thousands of heartbeats for the same few files (an ai
+			// backfill, or replaying the offline queue), and lexing a file is the
+			// costly part, so each file is parsed once per language per batch.
+			type detection struct {
+				dependencies []string
+				err          error
+			}
+
+			detected := make(map[[2]string]detection)
+
 			for n, h := range hh {
 				if h.EntityType != heartbeat.FileType {
 					continue
@@ -73,19 +84,29 @@ func WithDetection(c Config) heartbeat.HandleOption {
 					logger.Debugf("error parsing language of string %q", *h.Language)
 				}
 
-				dependencies, err := Detect(ctx, filepath, language)
-				if err != nil {
-					logger.Debugf("error detecting dependencies: %s", err)
+				key := [2]string{filepath, language.String()}
+
+				result, ok := detected[key]
+				if !ok {
+					result.dependencies, result.err = detect(ctx, filepath, language)
+					detected[key] = result
+				}
+
+				if result.err != nil {
+					logger.Debugf("error detecting dependencies: %s", result.err)
 					continue
 				}
 
-				hh[n].Dependencies = dependencies
+				hh[n].Dependencies = slices.Clone(result.dependencies)
 			}
 
 			return next(ctx, hh)
 		}
 	}
 }
+
+// detect is Detect, swappable in tests to count how often files are parsed.
+var detect = Detect
 
 // Detect parses the dependencies from a heartbeat file of a specific language.
 func Detect(ctx context.Context, filepath string, language heartbeat.Language) ([]string, error) {
