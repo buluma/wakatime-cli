@@ -333,13 +333,13 @@ func TestGetLastParsedAt(t *testing.T) {
 		assert.WithinDuration(t, time.Now().Add(-2*time.Minute), parsed, 2*time.Second)
 	})
 
-	t.Run("defaults to Claude Code release date when value is unset", func(t *testing.T) {
+	t.Run("defaults to the cold-start backfill window when value is unset", func(t *testing.T) {
 		v := viper.New()
 
 		parsed, err := getLastParsedAt(ctx, v)
 		require.NoError(t, err)
 
-		assert.Equal(t, time.Date(2025, time.February, 24, 0, 0, 0, 0, time.UTC), parsed)
+		assert.WithinDuration(t, time.Now().Add(-7*24*time.Hour), parsed, 2*time.Second)
 	})
 }
 

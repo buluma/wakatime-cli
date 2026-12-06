@@ -577,11 +577,17 @@ func getLastParsedAt(ctx context.Context, v *viper.Viper) (time.Time, error) {
 			lastParsedAt = parsed
 		}
 	} else {
-		lastParsedAt = time.Date(2025, time.February, 24, 0, 0, 0, 0, time.UTC)
+		lastParsedAt = time.Now().Add(-coldStartBackfillWindow)
 	}
 
 	return lastParsedAt, nil
 }
+
+// coldStartBackfillWindow bounds how far back ai sync reads when no cursor is
+// stored (first run, or lost internal config). Backfilling all history in one
+// heartbeat produced tens of thousands of ai heartbeats and ran for many
+// minutes at high CPU and memory (WAKA-23).
+const coldStartBackfillWindow = 7 * 24 * time.Hour
 
 // UpdateLastParsedAt stores the latest AI transcript timestamp covered by
 // generated AI heartbeats.
