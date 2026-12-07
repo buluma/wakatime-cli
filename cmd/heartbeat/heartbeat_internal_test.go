@@ -1,6 +1,7 @@
 package heartbeat
 
 import (
+	"context"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -39,10 +40,16 @@ func TestApplyAIParsingDisabledPassesThrough(t *testing.T) {
 		UserAgent:  "plugin/0.0.1",
 	}}
 
-	got, err := applyAIParsing(t.Context(), viper.New(), paramspkg.Params{
+	var got []heartbeatpkg.Heartbeat
+
+	err := applyAIParsing(t.Context(), viper.New(), paramspkg.Params{
 		AI:  paramspkg.AIParams{SyncDisabled: true},
 		API: paramspkg.API{Plugin: "plugin/0.0.1"},
-	}, input)
+	}, input, func(_ context.Context, hh []heartbeatpkg.Heartbeat) error {
+		got = hh
+
+		return nil
+	})
 
 	require.NoError(t, err)
 	assert.Equal(t, input, got)

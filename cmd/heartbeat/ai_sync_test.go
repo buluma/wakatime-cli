@@ -583,3 +583,200 @@ func TestRunAISyncActivity_RateLimitedWithoutEntity_SavesOffline(t *testing.T) {
 	require.Len(t, queued, 1)
 	assert.Equal(t, "session", queued[0].AISession)
 }
+
+func TestRunAISyncActivity_RetriesUndeliveredAIActivity(t *testing.T) {
+	resetSingleton(t)
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	transcriptModifiedAt := time.Date(2026, 3, 18, 12, 0, 0, 0, time.UTC)
+
+	tmpDir, err := realpath.Realpath(t.TempDir())
+	require.NoError(t, err)
+
+	copyFile(t, "testdata/main.go", filepath.Join(tmpDir, "main.go"))
+
+	entity, err := filepath.Abs(filepath.Join(tmpDir, "main.go"))
+	require.NoError(t, err)
+
+	entity = strings.ReplaceAll(entity, "\\", "/")
+
+	transcriptDir := filepath.Join(home, ".claude", "projects", "sample-project")
+	require.NoError(t, os.MkdirAll(transcriptDir, 0o755))
+
+	transcriptPath := filepath.Join(transcriptDir, "session.jsonl")
+	transcript := "{\"timestamp\":\"2026-03-18T12:00:00Z\",\"version\":\"2.1.45\"," +
+		"\"toolUseResult\":{\"filePath\":\"" + entity + "\"," +
+		"\"structuredPatch\":[{\"oldLines\":3,\"newLines\":5}]}," +
+		"\"usage\":{\"input_tokens\":1,\"total_tokens\":2}}\n"
+	require.NoError(t, os.WriteFile(transcriptPath, []byte(transcript), 0o644))
+	require.NoError(t, os.Chtimes(transcriptPath, transcriptModifiedAt, transcriptModifiedAt))
+
+	testServerURL, router, tearDown := setupTestServer()
+	defer tearDown()
+
+	var (
+		numCalls    int
+		unavailable = true
+	)
+
+	router.HandleFunc("/users/current/heartbeats.bulk", func(w http.ResponseWriter, req *http.Request) {
+		numCalls++
+
+		var hh []struct {
+			Entity string `json:"entity"`
+		}
+
+		require.NoError(t, json.NewDecoder(req.Body).Decode(&hh))
+		require.Len(t, hh, 1)
+		assert.Equal(t, entity, hh[0].Entity)
+
+		if unavailable {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+
+		w.WriteHeader(http.StatusCreated)
+		_, err := w.Write([]byte(`{"responses":[[{"data":{"id":"accepted"}},201]]}`))
+		require.NoError(t, err)
+	})
+
+	tmpInternalFile, err := os.CreateTemp(t.TempDir(), "wakatime-internal-config")
+	require.NoError(t, err)
+	require.NoError(t, tmpInternalFile.Close())
+
+	run := func() (int, error) {
+		resetSingleton(t)
+
+		v := viper.New()
+		v.Set("api-url", testServerURL)
+		v.Set("disable-offline", true)
+		v.Set("heartbeat-rate-limit-seconds", 0)
+		v.Set("internal-config", tmpInternalFile.Name())
+		v.Set("key", "00000000-0000-4000-8000-000000000000")
+		v.Set("plugin", "plugin/0.0.1")
+		v.Set("timeout", 5)
+		v.Set("internal.ai_logs_last_parsed_at", time.Date(2026, 3, 18, 11, 0, 0, 0, time.UTC).Format(ini.DateFormat))
+
+		return cmdheartbeat.RunAISyncActivity(t.Context(), v)
+	}
+
+	// With offline storage disabled, undelivered activity must be parsed again.
+	_, err = run()
+	require.Error(t, err)
+	assert.Equal(t, 1, numCalls)
+
+	unavailable = false
+
+	code, err := run()
+	require.NoError(t, err)
+	assert.Equal(t, 0, code)
+	assert.Equal(t, 2, numCalls)
+
+	// Once delivered, the activity is not sent again.
+	code, err = run()
+	require.NoError(t, err)
+	assert.Equal(t, 0, code)
+	assert.Equal(t, 2, numCalls)
+}
+
+func TestRunAISyncActivity_CommitsQueuedAIActivity(t *testing.T) {
+	resetSingleton(t)
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	transcriptModifiedAt := time.Date(2026, 3, 18, 12, 0, 0, 0, time.UTC)
+
+	tmpDir, err := realpath.Realpath(t.TempDir())
+	require.NoError(t, err)
+
+	copyFile(t, "testdata/main.go", filepath.Join(tmpDir, "main.go"))
+
+	entity, err := filepath.Abs(filepath.Join(tmpDir, "main.go"))
+	require.NoError(t, err)
+
+	entity = strings.ReplaceAll(entity, "\\", "/")
+
+	transcriptDir := filepath.Join(home, ".claude", "projects", "sample-project")
+	require.NoError(t, os.MkdirAll(transcriptDir, 0o755))
+
+	transcriptPath := filepath.Join(transcriptDir, "session.jsonl")
+	transcript := "{\"timestamp\":\"2026-03-18T12:00:00Z\",\"version\":\"2.1.45\"," +
+		"\"toolUseResult\":{\"filePath\":\"" + entity + "\"," +
+		"\"structuredPatch\":[{\"oldLines\":3,\"newLines\":5}]}," +
+		"\"usage\":{\"input_tokens\":1,\"total_tokens\":2}}\n"
+	require.NoError(t, os.WriteFile(transcriptPath, []byte(transcript), 0o644))
+	require.NoError(t, os.Chtimes(transcriptPath, transcriptModifiedAt, transcriptModifiedAt))
+
+	testServerURL, router, tearDown := setupTestServer()
+	defer tearDown()
+
+	var (
+		numCalls    int
+		unavailable = true
+	)
+
+	router.HandleFunc("/users/current/heartbeats.bulk", func(w http.ResponseWriter, req *http.Request) {
+		numCalls++
+
+		var hh []struct {
+			Entity string `json:"entity"`
+		}
+
+		require.NoError(t, json.NewDecoder(req.Body).Decode(&hh))
+		require.Len(t, hh, 1)
+		assert.Equal(t, entity, hh[0].Entity)
+
+		if unavailable {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+
+		w.WriteHeader(http.StatusCreated)
+		_, err := w.Write([]byte(`{"responses":[[{"data":{"id":"accepted"}},201]]}`))
+		require.NoError(t, err)
+	})
+
+	tmpInternalFile, err := os.CreateTemp(t.TempDir(), "wakatime-internal-config")
+	require.NoError(t, err)
+	require.NoError(t, tmpInternalFile.Close())
+
+	queueFile := filepath.Join(t.TempDir(), "offline.bdb")
+
+	run := func() (int, error) {
+		resetSingleton(t)
+
+		v := viper.New()
+		v.Set("api-url", testServerURL)
+		v.Set("offline-queue-file", queueFile)
+		v.Set("heartbeat-rate-limit-seconds", 0)
+		v.Set("internal-config", tmpInternalFile.Name())
+		v.Set("key", "00000000-0000-4000-8000-000000000000")
+		v.Set("plugin", "plugin/0.0.1")
+		v.Set("timeout", 5)
+		v.Set("internal.ai_logs_last_parsed_at", time.Date(2026, 3, 18, 11, 0, 0, 0, time.UTC).Format(ini.DateFormat))
+
+		return cmdheartbeat.RunAISyncActivity(t.Context(), v)
+	}
+
+	// The failed send is stored in the offline queue, so the activity is not
+	// parsed and sent again by the next ai sync.
+	_, err = run()
+	require.Error(t, err)
+	assert.Equal(t, 1, numCalls)
+
+	count, err := offline.CountHeartbeats(t.Context(), queueFile)
+	require.NoError(t, err)
+	assert.Equal(t, 1, count)
+
+	unavailable = false
+
+	code, err := run()
+	require.NoError(t, err)
+	assert.Equal(t, 0, code)
+	assert.Equal(t, 1, numCalls)
+}

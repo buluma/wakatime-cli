@@ -79,7 +79,7 @@ func WithQueue(filepath string) heartbeat.HandleOption {
 					)
 				}
 
-				return nil, err
+				return nil, ErrQueued{Err: err}
 			}
 
 			_, err = handleResults(ctx, filepath, results, hh)

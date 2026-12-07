@@ -2,6 +2,7 @@ package heartbeat
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/wakatime/wakatime-cli/pkg/exitcode"
@@ -29,33 +30,27 @@ func RunAISyncActivity(ctx context.Context, v *viper.Viper) (int, error) {
 		return exitcode.ErrAuth, fmt.Errorf("failed to load command params: %w", err)
 	}
 
-	heartbeats, err := applyAIParsing(ctx, v, loadedParams, []heartbeat.Heartbeat{})
+	err = applyAIParsing(ctx, v, loadedParams, []heartbeat.Heartbeat{},
+		func(ctx context.Context, heartbeats []heartbeat.Heartbeat) error {
+			if len(heartbeats) == 0 {
+				logger.Debugln("no ai activity found to sync")
+
+				return nil
+			}
+
+			return sendPreparedHeartbeats(
+				ctx,
+				v,
+				loadedParams,
+				queueFilepath,
+				heartbeats,
+				shouldUseProjectConfig(heartbeats),
+				loadAISyncParams,
+			)
+		})
 	if err != nil {
-		if errwaka, ok := err.(wakaerror.Error); ok {
-			return errwaka.ExitCode(), fmt.Errorf("sending ai activity failed: %w", errwaka)
-		}
-
-		return exitcode.ErrGeneric, fmt.Errorf("sending ai activity failed: %w", err)
-	}
-
-	if len(heartbeats) == 0 {
-		logger.Debugln("no ai activity found to sync")
-
-		return exitcode.Success, nil
-	}
-
-	useProjectConfig := shouldUseProjectConfig(heartbeats)
-
-	if err := sendPreparedHeartbeats(
-		ctx,
-		v,
-		loadedParams,
-		queueFilepath,
-		heartbeats,
-		useProjectConfig,
-		loadAISyncParams,
-	); err != nil {
-		if errwaka, ok := err.(wakaerror.Error); ok {
+		var errwaka wakaerror.Error
+		if errors.As(err, &errwaka) {
 			return errwaka.ExitCode(), fmt.Errorf("sending ai activity failed: %w", errwaka)
 		}
 

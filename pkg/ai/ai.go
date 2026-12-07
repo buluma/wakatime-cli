@@ -22,6 +22,7 @@ import (
 	"github.com/wakatime/wakatime-cli/pkg/heartbeat"
 	"github.com/wakatime/wakatime-cli/pkg/ini"
 	"github.com/wakatime/wakatime-cli/pkg/log"
+	"github.com/wakatime/wakatime-cli/pkg/offline"
 	"github.com/wakatime/wakatime-cli/pkg/params"
 	"github.com/wakatime/wakatime-cli/pkg/regex"
 	"github.com/wakatime/wakatime-cli/pkg/vipertools"
@@ -213,7 +214,7 @@ func WithAISync(config Config) heartbeat.HandleOption {
 
 			userAgents := entityUserAgents(hh)
 
-			heartbeats, err := parseAIHeartbeats(ctx, lastParsedAt, userAgents, config)
+			heartbeats, checkpoints, err := parseAIHeartbeats(ctx, lastParsedAt, userAgents, config)
 			if err != nil {
 				logger.Errorf("failed to parse ai heartbeats: %s", err)
 				releaseLock()
@@ -222,7 +223,12 @@ func WithAISync(config Config) heartbeat.HandleOption {
 			}
 
 			if len(heartbeats) == 0 {
+				if err := checkpoints.save(); err != nil {
+					logger.Errorf("failed saving ai checkpoints: %s", err)
+				}
+
 				releaseLock()
+
 				return next(ctx, hh)
 			}
 
@@ -233,11 +239,20 @@ func WithAISync(config Config) heartbeat.HandleOption {
 				parsedAt = lastParsedAt
 			}
 
-			if err := UpdateLastParsedAt(ctx, config.V, parsedAt); err != nil {
-				log.Extract(ctx).Warnf("failed to update ai_logs_last_parsed_at: %s", err)
-			}
+			// Checkpoints are committed only once the activity was accepted or
+			// stored in the offline queue, so undelivered activity is parsed
+			// again. The sync lock is held until then.
+			deliver := commitAfterDelivery(next, func() {
+				if err := checkpoints.save(); err != nil {
+					logger.Errorf("failed saving ai checkpoints: %s", err)
 
-			releaseLock()
+					return
+				}
+
+				if err := UpdateLastParsedAt(ctx, config.V, parsedAt); err != nil {
+					logger.Warnf("failed to update ai_logs_last_parsed_at: %s", err)
+				}
+			})
 
 			heartbeats = replaceAppHeartbeats(heartbeats)
 
@@ -254,7 +269,7 @@ func WithAISync(config Config) heartbeat.HandleOption {
 			}
 
 			if len(heartbeats) == 0 {
-				return next(ctx, hh)
+				return deliver(ctx, hh)
 			}
 
 			minAIHeartbeatTime, maxAIHeartbeatTime := minMaxAIHeartbeatTimes(heartbeats)
@@ -295,17 +310,37 @@ func WithAISync(config Config) heartbeat.HandleOption {
 				heartbeats = append(heartbeats, h)
 			}
 
-			return next(ctx, heartbeats)
+			return deliver(ctx, heartbeats)
 		}
 	}
 }
 
+// commitAfterDelivery returns a handle that calls commit after next accepted
+// the heartbeats or stored them in the offline queue.
+func commitAfterDelivery(next heartbeat.Handle, commit func()) heartbeat.Handle {
+	return func(ctx context.Context, hh []heartbeat.Heartbeat) ([]heartbeat.Result, error) {
+		results, err := next(ctx, hh)
+		if err != nil && !offline.IsQueued(err) {
+			log.Extract(ctx).Debugf("keeping ai checkpoints so undelivered ai activity is parsed again: %s", err)
+
+			return results, err
+		}
+
+		commit()
+
+		return results, err
+	}
+}
+
+// parseAIHeartbeats parses AI activity after the given time. The returned
+// checkpoints are not saved yet, so the caller can commit them once the
+// activity is delivered.
 func parseAIHeartbeats(
 	ctx context.Context,
 	after time.Time,
 	userAgents map[string]string,
 	config Config,
-) (Heartbeats, error) {
+) (Heartbeats, *syncCheckpoints, error) {
 	ctx = aiSQLiteBudgetContext(ctx)
 	ctx = context.WithValue(ctx, wslHomesKey{}, wslHomes(ctx))
 	logger := log.Extract(ctx)
@@ -315,7 +350,7 @@ func parseAIHeartbeats(
 
 	checkpoints, err := loadSyncCheckpoints(ctx, config.V, after)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	tracked := make(map[string]bool)
@@ -437,11 +472,7 @@ func parseAIHeartbeats(
 		}
 	}
 
-	if err := checkpoints.save(); err != nil {
-		return nil, fmt.Errorf("failed saving ai checkpoints: %w", err)
-	}
-
-	return aiHeartbeats, nil
+	return aiHeartbeats, checkpoints, nil
 }
 
 func parseHeartbeats(
