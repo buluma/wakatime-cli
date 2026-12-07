@@ -22,6 +22,7 @@ import (
 	"github.com/wakatime/wakatime-cli/pkg/ai"
 	"github.com/wakatime/wakatime-cli/pkg/heartbeat"
 	"github.com/wakatime/wakatime-cli/pkg/ini"
+	"github.com/wakatime/wakatime-cli/pkg/offline"
 	"github.com/wakatime/wakatime-cli/pkg/params"
 	"github.com/wakatime/wakatime-cli/pkg/regex"
 	"github.com/wakatime/wakatime-cli/pkg/vipertools"
@@ -63,7 +64,19 @@ func TestWithAISyncDoesNotUpdateLastParsedAtBeforeParsing(t *testing.T) {
 	assert.False(t, writer.File.Section("internal").HasKey("ai_logs_last_parsed_at"))
 }
 
-func TestWithAISyncUpdatesLastParsedAtBeforeNext(t *testing.T) {
+func TestWithAISyncCommitsLastParsedAtAfterDelivery(t *testing.T) {
+	for name, deliveryErr := range map[string]error{
+		"delivered": nil,
+		"queued":    offline.ErrQueued{Err: assert.AnError},
+		"failed":    assert.AnError,
+	} {
+		t.Run(name, func(t *testing.T) {
+			testWithAISyncCommitsLastParsedAtAfterDelivery(t, deliveryErr)
+		})
+	}
+}
+
+func testWithAISyncCommitsLastParsedAtAfterDelivery(t *testing.T, deliveryErr error) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
@@ -98,10 +111,7 @@ func TestWithAISyncUpdatesLastParsedAtBeforeNext(t *testing.T) {
 	v.Set("internal-config", tmpInternal.Name())
 	v.Set("internal.ai_logs_last_parsed_at", initialLastParsedAt.Format(ini.DateFormat))
 
-	var (
-		nextCalled     bool
-		lockReleasedAt bool
-	)
+	var nextCalled bool
 
 	handle := ai.WithAISync(ai.Config{
 		V: v,
@@ -121,14 +131,12 @@ func TestWithAISyncUpdatesLastParsedAtBeforeNext(t *testing.T) {
 
 		require.True(t, parsedAIHeartbeat, "expected WithAISync to pass parsed AI heartbeat to next handler")
 
-		lock, err := ai.AcquireSyncLock(t.Context(), v, time.Second)
-		require.NoError(t, err)
+		// The sync lock is held until the parsed activity is delivered, so
+		// another process cannot parse and send the same activity meanwhile.
+		_, err := ai.AcquireSyncLock(t.Context(), v, 100*time.Millisecond)
+		require.True(t, ai.IsSyncLockBusy(err), "expected the ai sync lock to be held, got %v", err)
 
-		lockReleasedAt = true
-
-		lock.Release()
-
-		return nil, assert.AnError
+		return nil, deliveryErr
 	})
 
 	_, err = handle(t.Context(), []heartbeat.Heartbeat{
@@ -139,13 +147,23 @@ func TestWithAISyncUpdatesLastParsedAtBeforeNext(t *testing.T) {
 		},
 	})
 
-	require.ErrorIs(t, err, assert.AnError)
+	require.ErrorIs(t, err, deliveryErr)
 	require.True(t, nextCalled)
-	require.True(t, lockReleasedAt)
+
+	lock, err := ai.AcquireSyncLock(t.Context(), v, time.Second)
+	require.NoError(t, err)
+	lock.Release()
 
 	writer, err := ini.NewWriter(t.Context(), v, ini.InternalFilePath)
 	require.NoError(t, err)
 	require.NoError(t, writer.File.Reload())
+
+	// Activity that was neither accepted nor queued is parsed again next time.
+	if deliveryErr != nil && !offline.IsQueued(deliveryErr) {
+		assert.False(t, writer.File.Section("internal").HasKey("ai_logs_last_parsed_at"))
+
+		return
+	}
 
 	require.True(
 		t,

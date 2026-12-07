@@ -1,6 +1,7 @@
 package offlinesync
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -107,6 +108,77 @@ func TestSyncOfflineActivityLegacy(t *testing.T) {
 	assert.NoFileExists(t, f.Name())
 
 	assert.Equal(t, 1, numCalls)
+}
+
+func TestSyncOfflineActivityLegacy_KeepsQueueUntilDrained(t *testing.T) {
+	testServerURL, router, tearDown := setupTestServer()
+	defer tearDown()
+
+	var received []string
+
+	router.HandleFunc("/users/current/heartbeats.bulk", func(w http.ResponseWriter, req *http.Request) {
+		var hh []struct {
+			Entity string `json:"entity"`
+		}
+
+		err := json.NewDecoder(req.Body).Decode(&hh)
+		require.NoError(t, err)
+
+		responses := make([]any, 0, len(hh))
+
+		for _, h := range hh {
+			received = append(received, h.Entity)
+			responses = append(responses, []any{map[string]any{"data": map[string]any{}}, http.StatusCreated})
+		}
+
+		w.WriteHeader(http.StatusCreated)
+
+		err = json.NewEncoder(w).Encode(map[string]any{"responses": responses})
+		require.NoError(t, err)
+	})
+
+	f, err := os.CreateTemp(t.TempDir(), "")
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+
+	db, err := bolt.Open(f.Name(), 0600, nil)
+	require.NoError(t, err)
+
+	dataGo, err := os.ReadFile("testdata/heartbeat_go.json")
+	require.NoError(t, err)
+
+	dataPy, err := os.ReadFile("testdata/heartbeat_py.json")
+	require.NoError(t, err)
+
+	insertHeartbeatRecords(t, db, "heartbeats", []heartbeatRecord{
+		{
+			ID:        "1592868367.219124-file-coding-wakatime-cli-heartbeat-/tmp/main.go-true",
+			Heartbeat: string(dataGo),
+		},
+		{
+			ID:        "1592868386.079084-file-debugging-wakatime-summary-/tmp/main.py-false",
+			Heartbeat: string(dataPy),
+		},
+	})
+
+	require.NoError(t, db.Close())
+
+	v := viper.New()
+	v.Set("api-url", testServerURL)
+	v.Set("key", "00000000-0000-4000-8000-000000000000")
+	v.Set("sync-offline-activity", 1)
+
+	err = syncOfflineActivityLegacy(t.Context(), v, f.Name())
+	require.NoError(t, err)
+
+	assert.Len(t, received, 1)
+	assert.FileExists(t, f.Name(), "legacy queue must be kept while it still holds heartbeats")
+
+	err = syncOfflineActivityLegacy(t.Context(), v, f.Name())
+	require.NoError(t, err)
+
+	assert.ElementsMatch(t, []string{"/tmp/main.go", "/tmp/main.py"}, received)
+	assert.NoFileExists(t, f.Name())
 }
 
 func TestSyncOfflineActivityLegacy_InvalidAPIKey(t *testing.T) {

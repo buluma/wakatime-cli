@@ -154,7 +154,15 @@ func TestClient_SendHeartbeats_Timeout(t *testing.T) {
 	assert.ErrorAs(t, err, &errtimeout)
 
 	assert.EqualError(t, err, fmt.Sprintf("request to \"%s/users/current/heartbeats.bulk\" timed out", url))
-	assert.Empty(t, results)
+
+	// Each heartbeat of the failed destination is reported as not accepted.
+	require.Len(t, results, len(testHeartbeats()))
+
+	for i, result := range results {
+		assert.Zero(t, result.Status)
+		assert.Equal(t, []string{err.Error()}, result.Errors)
+		assert.Equal(t, testHeartbeats()[i].Entity, result.Heartbeat.Entity)
+	}
 
 	wg.Wait()
 
@@ -337,5 +345,56 @@ func testHeartbeats() []heartbeat.Heartbeat {
 			Time:           1585598060,
 			UserAgent:      "wakatime/13.0.7",
 		},
+	}
+}
+
+func TestClient_SendHeartbeats_ContinuesAfterFailedDestination(t *testing.T) {
+	failingURL, failingRouter, closeFailing := setupTestServer()
+	defer closeFailing()
+
+	acceptingURL, acceptingRouter, closeAccepting := setupTestServer()
+	defer closeAccepting()
+
+	failingRouter.HandleFunc("/users/current/heartbeats.bulk", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+
+	var acceptingCalls int
+
+	acceptingRouter.HandleFunc("/users/current/heartbeats.bulk", func(w http.ResponseWriter, _ *http.Request) {
+		acceptingCalls++
+
+		w.WriteHeader(http.StatusCreated)
+		_, err := w.Write([]byte(`{"responses":[[{"data":{"id":"accepted"}},201]]}`))
+		require.NoError(t, err)
+	})
+
+	failing := testHeartbeats()[0]
+	failing.APIURL = failingURL
+
+	accepting := testHeartbeats()[0]
+	accepting.APIURL = acceptingURL
+
+	// Whichever destination is sent first, the other one is still attempted.
+	for _, hh := range [][]heartbeat.Heartbeat{{failing, accepting}, {accepting, failing}} {
+		acceptingCalls = 0
+
+		c := api.NewClient("http://unused.example")
+		results, err := c.SendHeartbeats(t.Context(), hh)
+
+		var errauth api.ErrAuth
+
+		require.ErrorAs(t, err, &errauth)
+		assert.Equal(t, 1, acceptingCalls)
+		require.Len(t, results, 2)
+
+		byURL := map[string]heartbeat.Result{}
+		for _, result := range results {
+			byURL[result.Heartbeat.APIURL] = result
+		}
+
+		assert.Equal(t, http.StatusCreated, byURL[acceptingURL].Status)
+		assert.Zero(t, byURL[failingURL].Status)
+		assert.NotEmpty(t, byURL[failingURL].Errors)
 	}
 }

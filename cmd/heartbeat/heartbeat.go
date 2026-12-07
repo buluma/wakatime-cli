@@ -93,12 +93,9 @@ func SendHeartbeats(
 	setLogFields(ctx, params)
 	logger.Debugf("params: %s", params)
 
-	heartbeats, err := applyAIParsing(ctx, v, params, heartbeats)
-	if err != nil {
-		return err
-	}
-
-	return sendPreparedHeartbeats(ctx, v, params, queueFilepath, heartbeats, true, loadParams)
+	return applyAIParsing(ctx, v, params, heartbeats, func(ctx context.Context, hh []heartbeat.Heartbeat) error {
+		return sendPreparedHeartbeats(ctx, v, params, queueFilepath, hh, true, loadParams)
+	})
 }
 
 func loadParams(
@@ -222,12 +219,16 @@ func initHandleOptions() []handler.Preprocessor {
 	}
 }
 
+// applyAIParsing adds AI activity to heartbeats and passes them to send. AI
+// sync checkpoints are committed only once send delivered the activity or
+// stored it in the offline queue.
 func applyAIParsing(
 	ctx context.Context,
 	v *viper.Viper,
 	params params.Params,
 	heartbeats []heartbeat.Heartbeat,
-) ([]heartbeat.Heartbeat, error) {
+	send func(context.Context, []heartbeat.Heartbeat) error,
+) error {
 	handle := ai.WithAISync(ai.Config{
 		SyncDisabled: params.AI.SyncDisabled,
 		Exclude:      params.AI.Exclude,
@@ -235,27 +236,13 @@ func applyAIParsing(
 		Project:      params.Heartbeat.Project,
 		Sanitize:     params.Heartbeat.Sanitize,
 		V:            v,
-	})(func(_ context.Context, hh []heartbeat.Heartbeat) ([]heartbeat.Result, error) {
-		results := make([]heartbeat.Result, len(hh))
-
-		for i := range hh {
-			results[i] = heartbeat.Result{Heartbeat: hh[i]}
-		}
-
-		return results, nil
+	})(func(ctx context.Context, hh []heartbeat.Heartbeat) ([]heartbeat.Result, error) {
+		return nil, send(ctx, hh)
 	})
 
-	results, err := handle(ctx, heartbeats)
-	if err != nil {
-		return nil, err
-	}
+	_, err := handle(ctx, heartbeats)
 
-	parsed := make([]heartbeat.Heartbeat, 0, len(results))
-	for _, result := range results {
-		parsed = append(parsed, result.Heartbeat)
-	}
-
-	return parsed, nil
+	return err
 }
 
 func sendPreparedHeartbeats(
@@ -288,7 +275,7 @@ func sendPreparedHeartbeats(
 	}
 
 	var (
-		chOfflineSave = make(chan bool)
+		chOfflineSave = make(chan error)
 		savedOffline  bool
 	)
 
@@ -304,13 +291,13 @@ func sendPreparedHeartbeats(
 		offlineLogger := *logger
 		offlineCtx := log.ToContext(ctx, &offlineLogger)
 
-		go func(done chan<- bool) {
+		go func(done chan<- error) {
 			err := offlinecmd.SaveHeartbeatsWithParams(offlineCtx, v, queueFilepath, extraHeartbeats, params)
 			if err != nil {
 				offlineLogger.Errorf("failed to save extra heartbeats to offline queue: %s", err)
 			}
 
-			done <- true
+			done <- err
 		}(chOfflineSave)
 
 		heartbeats = heartbeats[:offline.SendLimit]
@@ -318,15 +305,23 @@ func sendPreparedHeartbeats(
 
 	sender, err := buildHandle(ctx, v, params, queueFilepath)
 	if err != nil {
-		if err := offlinecmd.SaveHeartbeatsWithParams(ctx, v, queueFilepath, heartbeats, params); err != nil {
-			logger.Errorf("failed to save extra heartbeats to offline queue: %s", err)
+		err = fmt.Errorf("failed to initialize api client: %w", err)
+
+		saveErr := offlinecmd.SaveHeartbeatsWithParams(ctx, v, queueFilepath, heartbeats, params)
+		if saveErr != nil {
+			logger.Errorf("failed to save extra heartbeats to offline queue: %s", saveErr)
 		}
 
+		var extraErr error
 		if savedOffline {
-			<-chOfflineSave
+			extraErr = <-chOfflineSave
 		}
 
-		return fmt.Errorf("failed to initialize api client: %w", err)
+		if saveErr == nil && extraErr == nil {
+			return offline.ErrQueued{Err: err}
+		}
+
+		return err
 	}
 
 	opts := initHandleOptions()
@@ -346,8 +341,22 @@ func sendPreparedHeartbeats(
 
 	results, err := handle(ctx, heartbeats)
 
+	var extraErr error
 	if savedOffline {
-		<-chOfflineSave
+		extraErr = <-chOfflineSave
+	}
+
+	// With offline storage disabled extra heartbeats are dropped as before;
+	// otherwise a failed save means activity was lost and is reported.
+	if extraErr != nil && !params.Offline.Disabled {
+		var queued offline.ErrQueued
+		if errors.As(err, &queued) {
+			err = queued.Err
+		}
+
+		if err == nil {
+			err = fmt.Errorf("failed to save extra heartbeats to offline queue: %w", extraErr)
+		}
 	}
 
 	if err != nil {

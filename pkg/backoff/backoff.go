@@ -59,7 +59,9 @@ func WithBackoff(config Config) heartbeat.HandleOption {
 					logger.Warnf("failed to update backoff settings: %s", updateErr)
 				}
 
-				return nil, err
+				// Keep the results of destinations that did accept the heartbeats,
+				// so only the failed ones are retried.
+				return results, err
 			}
 
 			// success response, reset backoff

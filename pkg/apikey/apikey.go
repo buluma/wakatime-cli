@@ -3,6 +3,7 @@ package apikey
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/wakatime/wakatime-cli/pkg/heartbeat"
 	"github.com/wakatime/wakatime-cli/pkg/log"
@@ -88,8 +89,13 @@ func WithReplacing(config Config) heartbeat.HandleOption {
 					destinations[key] = destination{url: pattern.APIURL, key: pattern.APIKey}
 				}
 
-				// 3. Create a heartbeat copy for each unique destination
+				// 3. Create a heartbeat copy for each unique destination that has
+				// not already accepted it on an earlier, partially failed attempt.
 				for _, dest := range destinations {
+					if slices.Contains(h.DeliveredDestinations, heartbeat.DestinationDigest(dest.url, dest.key)) {
+						continue
+					}
+
 					copy := h
 					copy.APIURL = dest.url
 					copy.APIKey = dest.key

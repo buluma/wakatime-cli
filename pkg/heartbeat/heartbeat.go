@@ -2,6 +2,8 @@ package heartbeat
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"regexp"
@@ -35,6 +37,7 @@ type Heartbeat struct {
 	Category              string     `json:"category,omitempty"`
 	CursorPosition        *int       `json:"cursorpos,omitempty"`
 	Dependencies          []string   `json:"dependencies,omitempty"`
+	DeliveredDestinations []string   `json:"-"` // digests of destinations that accepted it; see offline.queuedHeartbeat
 	Entity                string     `json:"entity"`
 	EntityType            EntityType `json:"type"`
 	HumanLineChanges      *int       `json:"human_line_changes,omitempty"`
@@ -183,6 +186,14 @@ func NewWithAITokens(
 		Time:                 time,
 		UserAgent:            userAgent,
 	}
+}
+
+// DestinationDigest identifies an API destination without exposing its API key,
+// so it can be stored in the offline queue and used in record keys and logs.
+func DestinationDigest(apiURL, apiKey string) string {
+	sum := sha256.Sum256([]byte(apiURL + "|" + apiKey))
+
+	return hex.EncodeToString(sum[:8])
 }
 
 // ID returns an ID generated from the heartbeat data.

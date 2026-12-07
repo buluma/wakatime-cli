@@ -125,6 +125,19 @@ func syncOfflineActivityLegacy(ctx context.Context, v *viper.Viper, queueFilepat
 
 	logger := log.Extract(ctx)
 
+	// A sync sends at most SyncMax heartbeats, so keep the legacy queue until
+	// a later sync has drained it.
+	remaining, err := offline.CountHeartbeats(ctx, queueFilepath)
+	if err != nil {
+		return fmt.Errorf("failed to count remaining legacy heartbeats: %w", err)
+	}
+
+	if remaining > 0 {
+		logger.Debugf("keeping legacy offline file with %d heartbeat(s) left to sync", remaining)
+
+		return nil
+	}
+
 	if err := os.Remove(queueFilepath); err != nil {
 		logger.Warnf("failed to delete legacy offline file: %s", err)
 	}
