@@ -684,6 +684,129 @@ func TestSendHeartbeats_ExtraHeartbeatsNestedError(t *testing.T) {
 	assert.Equal(t, 1, numCalls)
 }
 
+func TestSendHeartbeats_ExtraHeartbeatsOfflineDisabled(t *testing.T) {
+	tests := map[string]struct {
+		FailCall      int
+		WantCalls     int
+		WantDelivered int // -1 means every heartbeat
+		WantErr       bool
+	}{
+		"all batches delivered": {
+			WantCalls:     3,
+			WantDelivered: -1,
+		},
+		"second batch fails": {
+			FailCall:      2,
+			WantCalls:     2,
+			WantDelivered: offline.SendLimit,
+			WantErr:       true,
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			resetSingleton(t)
+
+			testServerURL, router, tearDown := setupTestServer()
+			defer tearDown()
+
+			var (
+				numCalls  int
+				delivered int
+			)
+
+			router.HandleFunc("/users/current/heartbeats.bulk", func(w http.ResponseWriter, req *http.Request) {
+				numCalls++
+
+				var entities []json.RawMessage
+
+				body, err := io.ReadAll(req.Body)
+				require.NoError(t, err)
+
+				require.NoError(t, json.Unmarshal(body, &entities))
+				assert.LessOrEqual(t, len(entities), offline.SendLimit)
+
+				if numCalls == test.FailCall {
+					w.WriteHeader(http.StatusInternalServerError)
+
+					return
+				}
+
+				delivered += len(entities)
+
+				responses := make([]any, len(entities))
+				for i := range responses {
+					responses[i] = []any{map[string]any{"data": map[string]any{"id": "1"}}, http.StatusCreated}
+				}
+
+				w.WriteHeader(http.StatusCreated)
+
+				require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"responses": responses}))
+			})
+
+			r, w, err := os.Pipe()
+			require.NoError(t, err)
+
+			defer func() {
+				r.Close()
+				w.Close()
+			}()
+
+			origStdin := os.Stdin
+
+			defer func() { os.Stdin = origStdin }()
+
+			os.Stdin = r
+
+			data, err := os.ReadFile("testdata/extra_heartbeats.json")
+			require.NoError(t, err)
+
+			go func() {
+				_, err := w.Write(data)
+				assert.NoError(t, err)
+
+				w.Close()
+			}()
+
+			ctx := t.Context()
+
+			v := viper.New()
+			v.SetDefault("sync-offline-activity", 0)
+			v.Set("api-url", testServerURL)
+			v.Set("disable-offline", true)
+			v.Set("entity", "testdata/main.go")
+			v.Set("entity-type", "file")
+			v.Set("extra-heartbeats", true)
+			v.Set("key", "00000000-0000-4000-8000-000000000000")
+			v.Set("plugin", "plugin/0.0.1")
+			v.Set("time", 1585598059.1)
+			v.Set("timeout", 5)
+
+			offlineQueueFile := filepath.Join(t.TempDir(), "offline.bdb")
+
+			params, heartbeats, err := testLoadParamsAndHeartbeats(ctx, v)
+			require.NoError(t, err)
+			require.Len(t, heartbeats, 2*offline.SendLimit+6)
+
+			wantDelivered := test.WantDelivered
+			if wantDelivered < 0 {
+				wantDelivered = len(heartbeats)
+			}
+
+			err = cmdheartbeat.SendHeartbeats(ctx, v, params, offlineQueueFile, heartbeats)
+			if test.WantErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+
+			assert.Equal(t, test.WantCalls, numCalls)
+			assert.Equal(t, wantDelivered, delivered)
+			assert.NoFileExists(t, offlineQueueFile)
+		})
+	}
+}
+
 func TestSendHeartbeats_ExtraHeartbeats_Sanitize(t *testing.T) {
 	resetSingleton(t)
 
