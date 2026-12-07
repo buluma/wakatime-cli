@@ -279,7 +279,9 @@ func sendPreparedHeartbeats(
 		savedOffline  bool
 	)
 
-	if len(heartbeats) > offline.SendLimit {
+	// With offline storage disabled there is nowhere to keep extra heartbeats,
+	// so they are sent in further batches below instead of being dropped.
+	if len(heartbeats) > offline.SendLimit && !params.Offline.Disabled {
 		savedOffline = true
 
 		extraHeartbeats := heartbeats[offline.SendLimit:]
@@ -339,16 +341,15 @@ func sendPreparedHeartbeats(
 		}
 	}
 
-	results, err := handle(ctx, heartbeats)
+	results, err := sendInBatches(ctx, handle, heartbeats)
 
 	var extraErr error
 	if savedOffline {
 		extraErr = <-chOfflineSave
 	}
 
-	// With offline storage disabled extra heartbeats are dropped as before;
-	// otherwise a failed save means activity was lost and is reported.
-	if extraErr != nil && !params.Offline.Disabled {
+	// A failed save of extra heartbeats means activity was lost and is reported.
+	if extraErr != nil {
 		var queued offline.ErrQueued
 		if errors.As(err, &queued) {
 			err = queued.Err
@@ -374,6 +375,34 @@ func sendPreparedHeartbeats(
 	}
 
 	return nil
+}
+
+// sendInBatches sends heartbeats at most offline.SendLimit at a time and stops
+// at the first failed batch, returning the results gathered so far.
+func sendInBatches(
+	ctx context.Context,
+	handle heartbeat.Handle,
+	heartbeats []heartbeat.Heartbeat,
+) ([]heartbeat.Result, error) {
+	if len(heartbeats) <= offline.SendLimit {
+		return handle(ctx, heartbeats)
+	}
+
+	var results []heartbeat.Result
+
+	for start := 0; start < len(heartbeats); start += offline.SendLimit {
+		end := min(start+offline.SendLimit, len(heartbeats))
+
+		batchResults, err := handle(ctx, heartbeats[start:end])
+
+		results = append(results, batchResults...)
+
+		if err != nil {
+			return results, err
+		}
+	}
+
+	return results, nil
 }
 
 func setLogFields(ctx context.Context, params params.Params) {

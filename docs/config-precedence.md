@@ -44,7 +44,7 @@ Important detail of step 3: `v.AllSettings()` flattens every layer (flags, inclu
 - On any `loadParams` error, `Run` saves the CLI heartbeats offline through `offlinecmd.SaveHeartbeats` (which reloads params with the tolerant offline loader) and exits with `exitcode.ErrAuth`, even if the error was not an auth error (`heartbeat.go:41-49`). If that save fails, it exits with `ErrConfigFileParse`.
 - `SendHeartbeats` → `sendPreparedHeartbeats(..., withProjectConfig=true, loadParams)` (`heartbeat.go:101`). Overlays are always resolved through `handler.New` with the strict send loader, so an invalid API config in any project file aborts the batch with a wrapped `api.ErrAuth` (`heartbeat.go:335-340`).
 - If `SendHeartbeats` returns an error that wraps `api.ErrAuth`, `Run` saves all CLI heartbeats offline and returns the auth exit code (`heartbeat.go:52-63`). Other errors are not saved by `Run` (the `offline.WithQueue` handle option saves on API send failures, `heartbeat.go:143-145`).
-- Rate limited, overflow (> `offline.SendLimit`) and `buildHandle` failure paths save with the already loaded command-level params via `SaveHeartbeatsWithParams` (`heartbeat.go:277-330`); those saves still resolve overlays per heartbeat, using the offline loader.
+- Rate limited, overflow (> `offline.SendLimit`, offline storage enabled; with it disabled the overflow is sent in further batches of `offline.SendLimit`) and `buildHandle` failure paths save with the already loaded command-level params via `SaveHeartbeatsWithParams` (`heartbeat.go:277-330`); those saves still resolve overlays per heartbeat, using the offline loader.
 - Preprocessors: `heartbeat.go:206-223`, including `WithAPIKeyReplacing`.
 
 ### AI activity sync (`--sync-ai-activity`, `cmd/heartbeat/ai_sync.go`)
