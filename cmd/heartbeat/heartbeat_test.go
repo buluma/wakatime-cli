@@ -17,6 +17,7 @@ import (
 
 	cmdheartbeat "github.com/wakatime/wakatime-cli/cmd/heartbeat"
 	"github.com/wakatime/wakatime-cli/pkg/api"
+	"github.com/wakatime/wakatime-cli/pkg/exitcode"
 	"github.com/wakatime/wakatime-cli/pkg/file"
 	"github.com/wakatime/wakatime-cli/pkg/heartbeat"
 	"github.com/wakatime/wakatime-cli/pkg/ini"
@@ -207,6 +208,84 @@ func TestRunSuccess(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 0, code)
 	assert.Equal(t, 1, numCalls)
+}
+
+func TestRun_LoadParamsExitCodes(t *testing.T) {
+	tests := map[string]struct {
+		Key        string
+		Entity     string
+		NoOffline  bool
+		WantCode   int
+		WantQueued int
+		WantErr    []string
+	}{
+		"invalid api key": {
+			Key:        "invalid",
+			Entity:     "testdata/main.go",
+			WantCode:   exitcode.ErrAuth,
+			WantQueued: 1,
+			WantErr:    []string{"failed to load heartbeat command parameters"},
+		},
+		"invalid api key and offline save fails": {
+			Key:       "invalid",
+			Entity:    "testdata/main.go",
+			NoOffline: true,
+			WantCode:  exitcode.ErrAuth,
+			WantErr:   []string{"failed to load heartbeat command parameters", "failed to save heartbeats to offline queue"},
+		},
+		"missing entity is not an auth error": {
+			Key:      "00000000-0000-4000-8000-000000000000",
+			WantCode: exitcode.ErrGeneric,
+			WantErr:  []string{"failed to retrieve entity", "failed to save heartbeats to offline queue"},
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			resetSingleton(t)
+
+			t.Setenv("WAKATIME_API_KEY", "")
+
+			queueFile := filepath.Join(t.TempDir(), "offline.bdb")
+
+			tmpConfig := filepath.Join(t.TempDir(), "wakatime.cfg")
+			require.NoError(t, os.WriteFile(tmpConfig, nil, 0o600))
+
+			v := viper.New()
+			v.SetDefault("sync-offline-activity", 0)
+			v.Set("config", tmpConfig)
+			v.Set("key", test.Key)
+			v.Set("offline-queue-file", queueFile)
+			v.Set("plugin", "plugin/0.0.1")
+			v.Set("sync-ai-disabled", true)
+
+			if test.NoOffline {
+				v.Set("disable-offline", true)
+			}
+
+			if test.Entity != "" {
+				v.Set("entity", test.Entity)
+				v.Set("entity-type", "file")
+			}
+
+			ctx := log.ToContext(t.Context(), log.New(io.Discard))
+
+			code, err := cmdheartbeat.Run(ctx, v)
+			require.Error(t, err)
+
+			assert.Equal(t, test.WantCode, code)
+
+			for _, want := range test.WantErr {
+				assert.Contains(t, err.Error(), want)
+			}
+
+			if test.WantQueued > 0 {
+				count, err := offline.CountHeartbeats(t.Context(), queueFile)
+				require.NoError(t, err)
+				assert.Equal(t, test.WantQueued, count)
+			}
+		})
+	}
 }
 
 func TestSendHeartbeats_RateLimited(t *testing.T) {
@@ -1150,13 +1229,15 @@ func TestSendHeartbeats_MissingHeartbeatEntity(t *testing.T) {
 	v := viper.New()
 	v.Set("offline-queue-file", offlineQueueFile.Name())
 
-	_, err = cmdheartbeat.Run(t.Context(), v)
+	code, err := cmdheartbeat.Run(t.Context(), v)
 	require.Error(t, err)
 
+	assert.Equal(t, exitcode.ErrGeneric, code)
 	assert.EqualError(
 		t,
 		err,
-		"failed to save heartbeats to offline queue: failed to load command parameters: "+
+		"failed to load heartbeat command parameters: failed to load heartbeat params: failed to retrieve entity; "+
+			"failed to save heartbeats to offline queue: failed to load command parameters: "+
 			"failed to load heartbeat params: failed to retrieve entity",
 	)
 
