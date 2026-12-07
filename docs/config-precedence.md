@@ -54,11 +54,11 @@ Important detail of step 3: `v.AllSettings()` flattens every layer (flags, inclu
 
 ### Offline save (`cmd/offline`)
 
-- `SaveHeartbeats` loads with the offline `loadParams` (`cmd/offline/offline.go:22-34`); `SaveHeartbeatsWithParams` reuses caller params (`offline.go:37-45`).
-- Offline `loadParams` (`offline.go:102-130`) ignores API param errors (`offline.go:112`); AI and heartbeat param errors are fatal.
-- Overlays are resolved per heartbeat with the same tolerant loader (`offline.go:73-77`), so an invalid `api_key` in a project file does not block saving.
-- Preprocessors (`offline.go:84-100`) are the send list minus `WithAPIKeyReplacing`. Queued heartbeats carry no destination.
-- The handle result is discarded (`offline.go:79`): the Noop sender always errors so that `offline.WithQueue` queues, but this also swallows real preprocessing/overlay errors and returns `nil`.
+- `SaveHeartbeats` loads with the offline `loadParams` (`cmd/offline/offline.go:21-33`); `SaveHeartbeatsWithParams` reuses caller params (`offline.go:36-44`).
+- Offline `loadParams` (`offline.go:106-134`) ignores API param errors (`offline.go:116`); AI and heartbeat param errors are fatal.
+- Overlays are resolved per heartbeat with the same tolerant loader (`offline.go:68-72`), so an invalid `api_key` in a project file does not block saving.
+- Preprocessors (`offline.go:87-104`) are the same list as the send path, including `WithAPIKeyReplacing`, so destinations are resolved before queueing; only a destination pinned by a project file is stored with the heartbeat (risk 3).
+- The sender is `offline.QueueOnly`, and handler errors are returned (`offline.go:74-82`): a failed queue write or preprocessing error is wrapped as `failed to save heartbeats to offline queue`, and a skip from a broken project file (`heartbeat.ErrSkipped`) is returned unwrapped because the other heartbeats were queued.
 
 ### Fallback save on config parse failure (`cmd/run.go:57-66`, `332-356`)
 
@@ -104,9 +104,9 @@ Cross-project isolation: overlays from project A do not leak into heartbeats fro
 4. **Inverted `offline` inside overlays (latent).** In the overlay viper `IsSet("disable-offline")` is true (copied flag default), so the negation at `params.go:935` is skipped and `settings.offline = true` is read as `Disabled = true` via `disableOfflineOrder[FlagReadOrderProjectConfigPrecedence]`. Was harmless because no preprocessor reads `params.Offline`. Fixed with risk 2. Test: `TestConfigPrecedence_ProjectOfflineSetting`.
 5. **`FlagReadOrder` covers only some keys.** `api_url`, proxy, timeout, SSL settings, `project`, `alternate-project`, filters and AI params ignore it (`params.go:339`, `465`, `536`, `855-873`, `904`), so a project file can override `api_key` but not `api_url` when `--api-url` is passed. Pinned by `TestConfigPrecedence_APIURLIgnoresProjectPrecedence`.
 6. **One bad overlay fails the whole send batch.** `handler.go:44-46` returns on the first overlay error, so heartbeats for unrelated projects in the same batch are not sent; they are rescued only because the error wraps `api.ErrAuth` and `Run` saves offline. Non-auth overlay errors (e.g. unreadable `.wakatime`) are not rescued by `Run`. In AI sync nothing is rescued. Fixed (WAKA-90): only the affected heartbeats are skipped and the rest are sent; the skip is reported as `heartbeat.ErrSkipped`, and AI checkpoints commit since the skipped activity is dropped on purpose. Tests: `TestConfigPrecedence_InvalidProjectOverlay_SkipsAffectedHeartbeats`, `TestRun_BrokenProjectConfigSkipsOnlyAffectedHeartbeats`.
-7. **Offline save swallows handler errors.** `offline.go:79` discards the error from the handler, so an overlay or preprocessing error drops the batch while `SaveHeartbeats` returns `nil`.
+7. **Offline save swallows handler errors.** The handler error was discarded, so an overlay or preprocessing error dropped the batch while `SaveHeartbeats` returned `nil`. Fixed (WAKA-65): `saveHeartbeats` returns handler and queue write errors (`offline.go:74-82`).
 8. **Exit code conflation.** `Run` returns `ErrAuth` for any `loadParams` error (`heartbeat.go:48`) and `ErrConfigFileParse` when the subsequent save fails (`heartbeat.go:45`). Fixed (WAKA-92): only an `api.ErrAuth` cause exits `ErrAuth`, other parameter errors exit `ErrGeneric`, and a failed save no longer changes the code. Test: `TestRun_LoadParamsExitCodes`. `RunAISyncActivity` still maps every parameter error to `ErrAuth`.
-9. **Duplicated loaders.** Three near-identical loaders (`heartbeat.loadParams`, `loadAISyncParams`, `offline.loadParams`) differ only in API error policy and whether an entity is required. The offline loader passes `FlagReadOrderFlagPrecedence` to `LoadAIParams` regardless of `order` (`offline.go:114`); harmless today because `LoadAIParams` ignores the order. `offline.saveHeartbeats` checks `params.Offline.Disabled` twice (`offline.go:59-69`).
+9. **Duplicated loaders.** Three near-identical loaders (`heartbeat.loadParams`, `loadAISyncParams`, `offline.loadParams`) differ only in API error policy and whether an entity is required. The offline loader passes `FlagReadOrderFlagPrecedence` to `LoadAIParams` regardless of `order` (`offline.go:118`); harmless today because `LoadAIParams` ignores the order. The duplicate `params.Offline.Disabled` check in `offline.saveHeartbeats` was removed (WAKA-106).
 10. **Environment API key is lowest priority.** `WAKATIME_API_KEY` only applies when no flag, config or vault key exists (`params.go:590`), which matches `USAGE.md` but differs from the common "env overrides file" convention.
 
 ## Shared loader assessment
