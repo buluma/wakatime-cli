@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -142,11 +143,93 @@ func (w *WriterConfig) Write(ctx context.Context, section string, keyValue map[s
 		w.File.Section(section).Key(key).SetValue(value)
 	}
 
-	if err := w.File.SaveTo(w.ConfigFilepath); err != nil {
+	if err := saveAtomically(ctx, w.File, w.ConfigFilepath); err != nil {
 		return fmt.Errorf("error saving wakatime config: %s", err)
 	}
 
 	return nil
+}
+
+// saveAtomically writes file to a temporary file beside configFilepath and
+// renames it into place, so an interrupted write or a concurrent reader never
+// sees a truncated config. A symlinked config is updated at its target and
+// keeps its file mode. When no temporary file can be created next to it, for
+// example in a read-only directory, or when Windows refuses to replace a file
+// another process holds open, it falls back to writing in place.
+func saveAtomically(ctx context.Context, file *ini.File, configFilepath string) error {
+	target, err := filepath.EvalSymlinks(configFilepath)
+	if err != nil {
+		return fmt.Errorf("failed to resolve config path: %s", err)
+	}
+
+	info, err := os.Stat(target)
+	if err != nil {
+		return fmt.Errorf("failed to stat config file: %s", err)
+	}
+
+	tmp, err := os.CreateTemp(filepath.Dir(target), "."+filepath.Base(target)+".*.tmp")
+	if err != nil {
+		log.Extract(ctx).Debugf("failed to create temporary config file, writing in place: %s", err)
+
+		return file.SaveTo(target)
+	}
+
+	defer os.Remove(tmp.Name()) // nolint:errcheck // already renamed on success
+
+	if _, err := file.WriteTo(tmp); err != nil {
+		_ = tmp.Close()
+
+		return fmt.Errorf("failed to write temporary config file: %s", err)
+	}
+
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+
+		return fmt.Errorf("failed to sync temporary config file: %s", err)
+	}
+
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("failed to close temporary config file: %s", err)
+	}
+
+	if err := os.Chmod(tmp.Name(), info.Mode().Perm()); err != nil {
+		return fmt.Errorf("failed to set config file mode: %s", err)
+	}
+
+	if err := renameWithRetry(tmp.Name(), target); err != nil {
+		if runtime.GOOS != "windows" {
+			return err
+		}
+
+		log.Extract(ctx).Debugf("failed to replace config file, writing in place: %s", err)
+
+		return file.SaveTo(target)
+	}
+
+	return nil
+}
+
+// renameWithRetry replaces target with source. On Windows the rename fails
+// while another process has target open, so it is retried briefly.
+func renameWithRetry(source, target string) error {
+	attempts := 1
+	if runtime.GOOS == "windows" {
+		attempts = 10
+	}
+
+	var err error
+
+	for i := range attempts {
+		if i > 0 {
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		if err = os.Rename(source, target); err == nil {
+			return nil
+		}
+	}
+
+	return fmt.Errorf("failed to replace config file: %s", err)
 }
 
 func acquireConfigLock(ctx context.Context) (mutex.Releaser, error) {

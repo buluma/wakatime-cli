@@ -3,8 +3,11 @@ package ini_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -582,4 +585,153 @@ func TestWritePreservesConcurrentUpdates(t *testing.T) {
 	require.NoError(t, first.File.Reload())
 	assert.Equal(t, "2026-09-01T12:00:00Z", first.File.Section("internal").Key("ai_logs_last_parsed_at").String())
 	assert.Equal(t, "2026-09-01T12:01:00Z", first.File.Section("internal").Key("heartbeats_last_sent_at").String())
+}
+
+func TestWrite_ReadersNeverSeePartialFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "internal.cfg")
+	padding := strings.Repeat("x", 64*1024)
+
+	require.NoError(t, os.WriteFile(path, []byte("[internal]\nsentinel = present\npadding = "+padding+"\n"), 0o600))
+
+	w, err := ini.NewWriter(t.Context(), viper.New(), func(context.Context, *viper.Viper) (string, error) {
+		return path, nil
+	})
+	require.NoError(t, err)
+
+	done := make(chan struct{})
+	partial := make(chan string, 1)
+
+	go func() {
+		for {
+			select {
+			case <-done:
+				return
+			default:
+			}
+
+			contents, err := os.ReadFile(path) // nolint:gosec // test file
+			if err == nil && !strings.Contains(string(contents), "sentinel = present") {
+				select {
+				case partial <- fmt.Sprintf("read %d bytes without the sentinel", len(contents)):
+				default:
+				}
+
+				return
+			}
+		}
+	}()
+
+	for i := range 50 {
+		require.NoError(t, w.Write(t.Context(), "internal", map[string]string{"counter": strconv.Itoa(i)}))
+	}
+
+	close(done)
+
+	select {
+	case msg := <-partial:
+		t.Fatal(msg)
+	default:
+	}
+}
+
+func TestWrite_LeavesNoTemporaryFiles(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "internal.cfg")
+
+	w, err := ini.NewWriter(t.Context(), viper.New(), func(context.Context, *viper.Viper) (string, error) {
+		return path, nil
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, w.Write(t.Context(), "internal", map[string]string{"key": "value"}))
+
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	assert.Equal(t, "internal.cfg", entries[0].Name())
+}
+
+func TestWrite_PreservesFileModeAndSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file modes and symlinks need unix semantics")
+	}
+
+	dir := t.TempDir()
+	target := filepath.Join(dir, "dotfiles", "wakatime.cfg")
+	link := filepath.Join(dir, ".wakatime.cfg")
+
+	require.NoError(t, os.MkdirAll(filepath.Dir(target), 0o700))
+	require.NoError(t, os.WriteFile(target, []byte("[settings]\ndebug = false\n"), 0o600))
+	require.NoError(t, os.Chmod(target, 0o640))
+	require.NoError(t, os.Symlink(target, link))
+
+	w, err := ini.NewWriter(t.Context(), viper.New(), func(context.Context, *viper.Viper) (string, error) {
+		return link, nil
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, w.Write(t.Context(), "settings", map[string]string{"debug": "true"}))
+
+	info, err := os.Lstat(link)
+	require.NoError(t, err)
+	assert.NotZero(t, info.Mode()&os.ModeSymlink, "config symlink was replaced by a regular file")
+
+	info, err = os.Stat(target)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o640), info.Mode().Perm())
+
+	contents, err := os.ReadFile(target) // nolint:gosec // test file
+	require.NoError(t, err)
+	assert.Contains(t, string(contents), "debug = true")
+}
+
+func TestWrite_OpenFileOnWindowsFallsBackToInPlace(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("only Windows refuses to replace a file that is open")
+	}
+
+	path := filepath.Join(t.TempDir(), "internal.cfg")
+
+	require.NoError(t, os.WriteFile(path, []byte("[internal]\n"), 0o600))
+
+	held, err := os.Open(path) // nolint:gosec // test file
+	require.NoError(t, err)
+
+	defer held.Close()
+
+	w, err := ini.NewWriter(t.Context(), viper.New(), func(context.Context, *viper.Viper) (string, error) {
+		return path, nil
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, w.Write(t.Context(), "internal", map[string]string{"key": "value"}))
+
+	contents, err := os.ReadFile(path) // nolint:gosec // test file
+	require.NoError(t, err)
+	assert.Contains(t, string(contents), "key = value")
+}
+
+func TestWrite_ReadOnlyDirectoryFallsBackToInPlace(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a directory the current user cannot write to")
+	}
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "internal.cfg")
+
+	require.NoError(t, os.WriteFile(path, []byte("[internal]\n"), 0o600))
+
+	w, err := ini.NewWriter(t.Context(), viper.New(), func(context.Context, *viper.Viper) (string, error) {
+		return path, nil
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, os.Chmod(dir, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+	require.NoError(t, w.Write(t.Context(), "internal", map[string]string{"key": "value"}))
+
+	contents, err := os.ReadFile(path) // nolint:gosec // test file
+	require.NoError(t, err)
+	assert.Contains(t, string(contents), "key = value")
 }
