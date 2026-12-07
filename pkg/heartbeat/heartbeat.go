@@ -22,24 +22,22 @@ var remoteAddressRegex = regexp.MustCompile(`(?i)^((ssh|sftp)://)+(?P<credential
 
 // Heartbeat is a structure representing activity for a user on a some entity.
 type Heartbeat struct {
-	AILineChanges        *int     `json:"ai_line_changes,omitempty"`
-	AICachedInputTokens  int64    `json:"ai_cached_input_tokens,omitempty"`
-	AISession            string   `json:"ai_session,omitempty"`
-	AISubscriptionPlan   string   `json:"ai_subscription_plan,omitempty"`
-	AIInputTokens        int64    `json:"ai_input_tokens,omitempty"`
-	AIOutputTokens       int64    `json:"ai_output_tokens,omitempty"`
-	AIPromptLength       int      `json:"ai_prompt_length,omitempty"`
-	APIKey               string   `json:"-"`
-	APIURL               string   `json:"-"`
-	APIDestinationPinned bool     `json:"-"` // chosen by a project .wakatime file; see offline.queuedHeartbeat
-	Branch               *string  `json:"branch,omitempty"`
-	BranchAlternate      string   `json:"-"`
-	Category             string   `json:"category,omitempty"`
-	CursorPosition       *int     `json:"cursorpos,omitempty"`
-	Dependencies         []string `json:"dependencies,omitempty"`
-	// DeliveredDestinations holds DestinationDigest values of destinations that
-	// already accepted this heartbeat, so a retry skips them; see offline.queuedHeartbeat.
-	DeliveredDestinations []string   `json:"-"`
+	AILineChanges         *int       `json:"ai_line_changes,omitempty"`
+	AICachedInputTokens   int64      `json:"ai_cached_input_tokens,omitempty"`
+	AISession             string     `json:"ai_session,omitempty"`
+	AISubscriptionPlan    string     `json:"ai_subscription_plan,omitempty"`
+	AIInputTokens         int64      `json:"ai_input_tokens,omitempty"`
+	AIOutputTokens        int64      `json:"ai_output_tokens,omitempty"`
+	AIPromptLength        int        `json:"ai_prompt_length,omitempty"`
+	APIKey                string     `json:"-"`
+	APIURL                string     `json:"-"`
+	APIDestinationPinned  bool       `json:"-"` // chosen by a project .wakatime file; see offline.queuedHeartbeat
+	Branch                *string    `json:"branch,omitempty"`
+	BranchAlternate       string     `json:"-"`
+	Category              string     `json:"category,omitempty"`
+	CursorPosition        *int       `json:"cursorpos,omitempty"`
+	Dependencies          []string   `json:"dependencies,omitempty"`
+	DeliveredDestinations []string   `json:"-"` // digests of destinations that accepted it; see offline.queuedHeartbeat
 	Entity                string     `json:"entity"`
 	EntityType            EntityType `json:"type"`
 	HumanLineChanges      *int       `json:"human_line_changes,omitempty"`
