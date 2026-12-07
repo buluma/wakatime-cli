@@ -251,3 +251,29 @@ func TestSaveHeartbeatsWithParams_ExcludesAIPaths(t *testing.T) {
 
 	assert.Equal(t, 0, offlineCount)
 }
+
+func TestSaveHeartbeats_QueueWriteFailure(t *testing.T) {
+	tmpFile, err := os.CreateTemp(t.TempDir(), "")
+	require.NoError(t, err)
+
+	defer tmpFile.Close()
+
+	// bolt does not create parent directories, so this write must fail.
+	queueFile := filepath.Join(t.TempDir(), "missing", "offline.bdb")
+
+	ctx := t.Context()
+
+	v := viper.New()
+	v.Set("config", tmpFile.Name())
+	v.Set("entity", "testdata/main.go")
+	v.Set("key", "00000000-0000-4000-8000-000000000000")
+
+	hh, err := testBuildHeartbeats(ctx, v)
+	require.NoError(t, err)
+
+	err = cmdoffline.SaveHeartbeats(ctx, v, queueFile, hh)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to open db file")
+
+	assert.NoFileExists(t, queueFile)
+}

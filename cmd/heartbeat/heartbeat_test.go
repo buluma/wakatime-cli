@@ -273,6 +273,68 @@ func TestSendHeartbeats_RateLimited(t *testing.T) {
 	assert.Zero(t, numCalls)
 }
 
+func TestSendHeartbeats_RateLimitedQueueWriteFailure(t *testing.T) {
+	resetSingleton(t)
+
+	testServerURL, router, tearDown := setupTestServer()
+	defer tearDown()
+
+	var numCalls int
+
+	router.HandleFunc("/users/current/heartbeats.bulk", func(w http.ResponseWriter, _ *http.Request) {
+		numCalls++
+
+		w.WriteHeader(http.StatusCreated)
+
+		f, err := os.Open("testdata/api_heartbeats_response.json")
+		require.NoError(t, err)
+
+		defer f.Close()
+
+		_, err = io.Copy(w, f)
+		require.NoError(t, err)
+	})
+
+	tmpFile, err := os.CreateTemp(t.TempDir(), "wakatime-config")
+	require.NoError(t, err)
+
+	defer tmpFile.Close()
+
+	tmpFileInternal, err := os.CreateTemp(t.TempDir(), "wakatime-internal-config")
+	require.NoError(t, err)
+
+	defer tmpFileInternal.Close()
+
+	// bolt does not create parent directories, so saving to the queue fails
+	// and the rate limited heartbeat must be sent instead of being dropped.
+	queueFile := filepath.Join(t.TempDir(), "missing", "offline.bdb")
+
+	v := viper.New()
+	v.SetDefault("sync-offline-activity", 1000)
+	v.Set("api-url", testServerURL)
+	v.Set("category", "debugging")
+	v.Set("entity", "testdata/main.go")
+	v.Set("entity-type", "file")
+	v.Set("key", "00000000-0000-4000-8000-000000000000")
+	v.Set("projectmap..*", "wakatime-cli")
+	v.Set("plugin", "plugin/0.0.1")
+	v.Set("time", 1585598059.1)
+	v.Set("timeout", 5)
+	v.Set("heartbeat-rate-limit-seconds", 500)
+	v.Set("config", tmpFile.Name())
+	v.Set("internal-config", tmpFileInternal.Name())
+	v.Set("offline-queue-file", queueFile)
+	v.Set("internal.heartbeats_last_sent_at", time.Now().Add(-time.Minute).Format(time.RFC3339))
+
+	params, heartbeats, err := testLoadParamsAndHeartbeats(t.Context(), v)
+	require.NoError(t, err)
+
+	err = cmdheartbeat.SendHeartbeats(t.Context(), v, params, queueFile, heartbeats)
+	require.NoError(t, err)
+
+	assert.Equal(t, 1, numCalls)
+}
+
 func TestSendHeartbeats_WithFiltering_Exclude(t *testing.T) {
 	resetSingleton(t)
 

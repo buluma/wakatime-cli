@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"github.com/wakatime/wakatime-cli/cmd/handler"
-	"github.com/wakatime/wakatime-cli/pkg/api"
 	"github.com/wakatime/wakatime-cli/pkg/filter"
 	"github.com/wakatime/wakatime-cli/pkg/heartbeat"
 	"github.com/wakatime/wakatime-cli/pkg/log"
@@ -69,14 +68,16 @@ func saveHeartbeats(
 	}
 
 	handleOpts := initHandleOptions()
-	sender := heartbeat.NewHandle(Noop{}, filter.WithLengthValidator(), offline.WithQueue(queueFilepath))
+	sender := heartbeat.NewHandle(offline.QueueOnly{Filepath: queueFilepath}, filter.WithLengthValidator())
 	handle := handler.New(v, handler.Config{
 		Params:       params,
 		ParamsLoader: loadParams,
 		Opts:         handleOpts,
 	})(sender)
 
-	_, _ = handle(ctx, heartbeats)
+	if _, err := handle(ctx, heartbeats); err != nil {
+		return fmt.Errorf("failed to save heartbeats to offline queue: %w", err)
+	}
 
 	return nil
 }
@@ -144,15 +145,5 @@ func setLogFields(ctx context.Context, params params.Params) {
 
 	if params.Heartbeat.IsWrite != nil {
 		log.AddField(ctx, "is_write", params.Heartbeat.IsWrite)
-	}
-}
-
-// Noop is a noop api client, used by offline.SaveHeartbeats.
-type Noop struct{}
-
-// SendHeartbeats always returns an error.
-func (Noop) SendHeartbeats(_ context.Context, _ []heartbeat.Heartbeat) ([]heartbeat.Result, error) {
-	return nil, api.Err{
-		Err: errors.New("skip sending heartbeats and only save to offline db"),
 	}
 }

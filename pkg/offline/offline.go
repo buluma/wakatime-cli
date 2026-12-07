@@ -92,6 +92,27 @@ func WithQueue(filepath string) heartbeat.HandleOption {
 	}
 }
 
+// QueueOnly is a heartbeat sender that stores heartbeats in the offline queue
+// without trying to send them to the API. Unlike WithQueue, which reports the
+// API error after requeuing, it returns nil only once the heartbeats are
+// stored, so callers can tell a failed save from a successful one.
+type QueueOnly struct {
+	Filepath string
+}
+
+// SendHeartbeats stores heartbeats in the offline queue.
+func (q QueueOnly) SendHeartbeats(ctx context.Context, hh []heartbeat.Heartbeat) ([]heartbeat.Result, error) {
+	if len(hh) == 0 {
+		return nil, nil
+	}
+
+	if err := pushHeartbeatsWithRetry(ctx, q.Filepath, hh); err != nil {
+		return nil, fmt.Errorf("failed to push heartbeats to queue: %w", err)
+	}
+
+	return nil, nil
+}
+
 // QueueFilepath returns the path for offline queue db file. If
 // the resource directory cannot be detected, it defaults to the
 // current directory.
