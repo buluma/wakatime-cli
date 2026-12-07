@@ -176,7 +176,9 @@ func Sync(ctx context.Context, filepath string, syncLimit int) func(next heartbe
 				alreadySent += num
 			}
 
-			hh, err := popHeartbeats(ctx, filepath, num)
+			// Duplicates are removed once per sync. Later batches only pop what
+			// the first cleanup already left.
+			hh, err := popHeartbeats(ctx, filepath, num, run == 1)
 			if err != nil {
 				return fmt.Errorf("failed to fetch heartbeat from offline queue: %w", err)
 			}
@@ -394,7 +396,12 @@ func deliveredDestinations(delivered []string, byDestination map[string]bool) []
 	return merged
 }
 
-func popHeartbeats(ctx context.Context, filepath string, limit int) (queued []heartbeat.Heartbeat, err error) {
+func popHeartbeats(
+	ctx context.Context,
+	filepath string,
+	limit int,
+	deleteDuplicates bool,
+) (queued []heartbeat.Heartbeat, err error) {
 	defer func() {
 		recoverDBPanic(filepath, &err, recover())
 	}()
@@ -425,11 +432,13 @@ func popHeartbeats(ctx context.Context, filepath string, limit int) (queued []he
 
 	queue := NewQueue(tx)
 
-	_, err = queue.DeleteDuplicates()
-	if err != nil {
-		logger.Errorf("failed to delete duplicate offline heartbeats: %s", err)
+	if deleteDuplicates {
+		_, err = queue.DeleteDuplicates()
+		if err != nil {
+			logger.Errorf("failed to delete duplicate offline heartbeats: %s", err)
 
-		return nil, err
+			return nil, err
+		}
 	}
 
 	queued, err = queue.PopMany(limit)
@@ -831,6 +840,10 @@ func (q *Queue) DeleteDuplicates() (int, error) {
 		return 0, fmt.Errorf("failed to create/load bucket: %w", err)
 	}
 
+	// kept holds the times kept so far for each dedupe identity, sorted, so a
+	// heartbeat is compared only with its nearest kept neighbours instead of
+	// every kept time. Record keys start with the time, so times usually
+	// arrive in order and are appended.
 	kept := make(map[string][]float64)
 	deleted := 0
 
@@ -841,16 +854,15 @@ func (q *Queue) DeleteDuplicates() (int, error) {
 			return 0, fmt.Errorf("failed to json unmarshal heartbeat data: %w", err)
 		}
 
-		isDuplicate := false
-
 		dedupeKey, window := dedupeIdentity(h)
+		times := kept[dedupeKey]
 
-		for _, keptTime := range kept[dedupeKey] {
-			if math.Abs(h.Time-keptTime) <= window {
-				isDuplicate = true
-				break
-			}
-		}
+		// times[i] is the nearest kept time at or after h.Time, and
+		// times[i-1] the nearest before it.
+		i, _ := slices.BinarySearch(times, h.Time)
+
+		isDuplicate := (i < len(times) && times[i]-h.Time <= window) ||
+			(i > 0 && h.Time-times[i-1] <= window)
 
 		if isDuplicate {
 			if err := c.Delete(); err != nil {
@@ -862,7 +874,7 @@ func (q *Queue) DeleteDuplicates() (int, error) {
 			continue
 		}
 
-		kept[dedupeKey] = append(kept[dedupeKey], h.Time)
+		kept[dedupeKey] = slices.Insert(times, i, h.Time)
 	}
 
 	return deleted, nil

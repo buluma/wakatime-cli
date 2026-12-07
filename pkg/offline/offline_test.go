@@ -2193,3 +2193,80 @@ func TestSync_KeepsDistinctAIEvents(t *testing.T) {
 	assert.Equal(t, int64(350), inputTokens)
 	assert.Equal(t, 1, humans)
 }
+
+// BenchmarkSync_SingleEntityBacklog syncs a full backlog of heartbeats for one
+// entity, the worst case for offline queue cleanup.
+func BenchmarkSync_SingleEntityBacklog(b *testing.B) {
+	const backlog = offline.SyncMaxDefault
+
+	hh := make([]heartbeat.Heartbeat, backlog)
+	for i := range hh {
+		hh[i] = heartbeat.Heartbeat{
+			Entity:     "/tmp/project/main.go",
+			EntityType: heartbeat.FileType,
+			Time:       1592868367 + float64(i*2),
+			UserAgent:  "wakatime/test",
+		}
+	}
+
+	accept := func(_ context.Context, batch []heartbeat.Heartbeat) ([]heartbeat.Result, error) {
+		results := make([]heartbeat.Result, len(batch))
+		for i := range batch {
+			results[i] = heartbeat.Result{Status: http.StatusCreated, Heartbeat: batch[i]}
+		}
+
+		return results, nil
+	}
+
+	for b.Loop() {
+		b.StopTimer()
+
+		fp := filepath.Join(b.TempDir(), "offline.bdb")
+
+		db, err := bolt.Open(fp, 0600, nil)
+		require.NoError(b, err)
+		require.NoError(b, db.Update(func(tx *bolt.Tx) error {
+			return offline.NewQueue(tx).PushMany(hh)
+		}))
+		require.NoError(b, db.Close())
+
+		b.StartTimer()
+
+		require.NoError(b, offline.Sync(b.Context(), fp, backlog)(accept))
+	}
+}
+
+// BenchmarkQueue_DeleteDuplicates cleans up a large backlog for one entity.
+func BenchmarkQueue_DeleteDuplicates(b *testing.B) {
+	const backlog = 10000
+
+	hh := make([]heartbeat.Heartbeat, backlog)
+	for i := range hh {
+		hh[i] = heartbeat.Heartbeat{
+			Entity:     "/tmp/project/main.go",
+			EntityType: heartbeat.FileType,
+			Time:       1592868367 + float64(i*2),
+			UserAgent:  "wakatime/test",
+		}
+	}
+
+	db, err := bolt.Open(filepath.Join(b.TempDir(), "offline.bdb"), 0600, nil)
+	require.NoError(b, err)
+
+	defer db.Close()
+
+	require.NoError(b, db.Update(func(tx *bolt.Tx) error {
+		return offline.NewQueue(tx).PushMany(hh)
+	}))
+
+	for b.Loop() {
+		tx, err := db.Begin(true)
+		require.NoError(b, err)
+
+		_, err = offline.NewQueue(tx).DeleteDuplicates()
+		require.NoError(b, err)
+
+		// Rolling back skips the commit's disk sync, which is not cleanup work.
+		require.NoError(b, tx.Rollback())
+	}
+}
