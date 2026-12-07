@@ -29,6 +29,7 @@ type Heartbeat struct {
 	AIPromptLength        int        `json:"ai_prompt_length,omitempty"`
 	APIKey                string     `json:"-"`
 	APIURL                string     `json:"-"`
+	APIDestinationPinned  bool       `json:"-"` // chosen by a project .wakatime file; see offline.queuedHeartbeat
 	Branch                *string    `json:"branch,omitempty"`
 	BranchAlternate       string     `json:"-"`
 	Category              string     `json:"category,omitempty"`

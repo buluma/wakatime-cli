@@ -284,3 +284,35 @@ func formatRegex(fp string) string {
 
 	return strings.ReplaceAll(fp, `\`, `\\`)
 }
+
+func TestWithReplacing_KeepsPinnedDestination(t *testing.T) {
+	pinned := heartbeat.Heartbeat{
+		APIDestinationPinned: true,
+		APIKey:               "00000000-0000-4000-8000-00000000000a",
+		APIURL:               "https://project.example/api/v1",
+		Entity:               "/tmp/main.go",
+	}
+
+	config := apikey.Config{
+		DefaultAPIKey: "00000000-0000-4000-8000-000000000000",
+		DefaultAPIURL: "https://api.wakatime.com/api/v1",
+		URLPatterns: []apikey.URLPattern{
+			{
+				APIURL: "https://mirror.example/api/v1",
+				APIKey: "00000000-0000-4000-8000-00000000000b",
+				Regex:  regex.NewRegexpWrap(regexp.MustCompile(".*")),
+			},
+		},
+	}
+
+	opt := apikey.WithReplacing(config)
+
+	h := opt(func(_ context.Context, hh []heartbeat.Heartbeat) ([]heartbeat.Result, error) {
+		assert.Equal(t, []heartbeat.Heartbeat{pinned}, hh)
+
+		return []heartbeat.Result{{Status: 201}}, nil
+	})
+
+	_, err := h(t.Context(), []heartbeat.Heartbeat{pinned})
+	require.NoError(t, err)
+}

@@ -67,6 +67,59 @@ func TestHandlerNew(t *testing.T) {
 	assert.Equal(t, res[0].Heartbeat.APIKey, "00000000-0000-4000-8000-000000000002")
 }
 
+func TestHandlerNew_PinsProjectAPIDestination(t *testing.T) {
+	global := params.API{Key: "00000000-0000-4000-8000-000000000001", URL: "https://api.wakatime.com/api/v1"}
+
+	tests := map[string]struct {
+		ProjectFile bool
+		ProjectAPI  params.API
+		Pinned      bool
+	}{
+		"project file changes api key": {
+			ProjectFile: true,
+			ProjectAPI:  params.API{Key: "00000000-0000-4000-8000-000000000002", URL: global.URL},
+			Pinned:      true,
+		},
+		"project file changes api url": {
+			ProjectFile: true,
+			ProjectAPI:  params.API{Key: global.Key, URL: "https://wakapi.example/api"},
+			Pinned:      true,
+		},
+		"project file leaves api unchanged": {
+			ProjectFile: true,
+			ProjectAPI:  global,
+		},
+		"no project file": {},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			entity := filepath.Join(dir, "main.go")
+
+			require.NoError(t, os.WriteFile(entity, nil, 0o600))
+
+			if test.ProjectFile {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, ".wakatime"), nil, 0o600))
+			}
+
+			hdl := handler.New(vipertools.MustNew(), handler.Config{
+				Params: params.Params{API: global},
+				ParamsLoader: func(_ context.Context, _ *viper.Viper, _ params.FlagReadOrder) (params.Params, error) {
+					return params.Params{API: test.ProjectAPI}, nil
+				},
+				Opts: []handler.Preprocessor{handler.WithAPIKeyReplacing()},
+			})(newHandle(noopMock{}))
+
+			res, err := hdl(t.Context(), []heartbeat.Heartbeat{{Entity: entity, EntityType: heartbeat.FileType}})
+			require.NoError(t, err)
+
+			require.Len(t, res, 1)
+			assert.Equal(t, test.Pinned, res[0].Heartbeat.APIDestinationPinned)
+		})
+	}
+}
+
 func newHandle(sender heartbeat.Sender) heartbeat.Handle {
 	return func(ctx context.Context, hh []heartbeat.Heartbeat) ([]heartbeat.Result, error) {
 		var handle heartbeat.Handle = sender.SendHeartbeats
