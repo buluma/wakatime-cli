@@ -538,7 +538,9 @@ func openDB(ctx context.Context, filepath string) (db *bolt.DB, _ func(), err er
 		}
 	}()
 
-	db, err = bolt.Open(filepath, 0644, &bolt.Options{Timeout: 30 * time.Second})
+	// The queue can hold API keys pinned by project-level .wakatime files, so
+	// like the config file it is readable by its owner only.
+	db, err = bolt.Open(filepath, 0600, &bolt.Options{Timeout: 30 * time.Second})
 	if err != nil {
 		if isCorruptDBError(err) {
 			return nil, nil, resetCorruptDBError(filepath, fmt.Errorf("failed to open db file: %w", err))
@@ -547,9 +549,14 @@ func openDB(ctx context.Context, filepath string) (db *bolt.DB, _ func(), err er
 		return nil, nil, fmt.Errorf("failed to open db file: %w", err)
 	}
 
-	return db, func() {
-		logger := log.Extract(ctx)
+	logger := log.Extract(ctx)
 
+	// bolt.Open only applies the mode to a new file; tighten older queues too.
+	if err := os.Chmod(filepath, 0600); err != nil {
+		logger.Debugf("failed to restrict db file permissions: %s", err)
+	}
+
+	return db, func() {
 		// recover from panic when closing db
 		defer func() {
 			if r := recover(); r != nil {
