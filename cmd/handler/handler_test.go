@@ -2,14 +2,18 @@ package handler_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/wakatime/wakatime-cli/cmd/handler"
+	"github.com/wakatime/wakatime-cli/pkg/api"
+	"github.com/wakatime/wakatime-cli/pkg/exitcode"
 	"github.com/wakatime/wakatime-cli/pkg/heartbeat"
 	"github.com/wakatime/wakatime-cli/pkg/params"
 	"github.com/wakatime/wakatime-cli/pkg/vipertools"
+	"github.com/wakatime/wakatime-cli/pkg/wakaerror"
 
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
@@ -139,4 +143,96 @@ func (noopMock) SendHeartbeats(_ context.Context, hh []heartbeat.Heartbeat) ([]h
 	}
 
 	return res, nil
+}
+
+func TestHandlerNew_SkipsHeartbeatsWithBrokenProjectConfig(t *testing.T) {
+	tests := map[string]struct {
+		ProjectFile string
+		LoaderErr   error
+	}{
+		"invalid heartbeat setting in project file": {
+			ProjectFile: "[settings]\nexclude = (\n",
+			LoaderErr:   errors.New("failed to load heartbeat params: invalid exclude pattern"),
+		},
+		"invalid api key in project file": {
+			ProjectFile: "[settings]\napi_key = invalid\n",
+			LoaderErr:   api.ErrAuth{Err: errors.New("invalid api key format")},
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			tmpDir := t.TempDir()
+			brokenDir := filepath.Join(tmpDir, "broken")
+			healthyDir := filepath.Join(tmpDir, "healthy")
+
+			require.NoError(t, os.MkdirAll(brokenDir, 0o700))
+			require.NoError(t, os.MkdirAll(healthyDir, 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(brokenDir, ".wakatime"), []byte(test.ProjectFile), 0o600))
+
+			brokenEntity := filepath.Join(brokenDir, "main.go")
+			healthyEntity := filepath.Join(healthyDir, "main.go")
+
+			require.NoError(t, os.WriteFile(brokenEntity, nil, 0o600))
+			require.NoError(t, os.WriteFile(healthyEntity, nil, 0o600))
+
+			var sent []heartbeat.Heartbeat
+
+			hdl := handler.New(vipertools.MustNew(), handler.Config{
+				ParamsLoader: func(_ context.Context, _ *viper.Viper, _ params.FlagReadOrder) (params.Params, error) {
+					return params.Params{}, test.LoaderErr
+				},
+			})(func(_ context.Context, hh []heartbeat.Heartbeat) ([]heartbeat.Result, error) {
+				sent = append(sent, hh...)
+
+				return newHandle(noopMock{})(t.Context(), hh)
+			})
+
+			res, err := hdl(t.Context(), []heartbeat.Heartbeat{
+				{Entity: brokenEntity, EntityType: heartbeat.FileType},
+				{Entity: healthyEntity, EntityType: heartbeat.FileType},
+			})
+
+			require.Len(t, sent, 1)
+			assert.Equal(t, healthyEntity, sent[0].Entity)
+			require.Len(t, res, 1)
+			assert.Equal(t, healthyEntity, res[0].Heartbeat.Entity)
+
+			var errwaka wakaerror.Error
+			require.ErrorAs(t, err, &errwaka)
+			assert.Equal(t, exitcode.ErrConfigFileParse, errwaka.ExitCode())
+			assert.Contains(t, err.Error(), filepath.Join(brokenDir, ".wakatime"))
+
+			// An auth error here must not make the caller queue the whole batch,
+			// which would duplicate the heartbeats already delivered.
+			var errauth api.ErrAuth
+			assert.NotErrorAs(t, err, &errauth)
+		})
+	}
+}
+
+func TestHandlerNew_AllProjectConfigsBroken(t *testing.T) {
+	dir := t.TempDir()
+	entity := filepath.Join(dir, "main.go")
+
+	require.NoError(t, os.WriteFile(entity, nil, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".wakatime"), []byte("[settings]\nexclude = (\n"), 0o600))
+
+	called := false
+
+	hdl := handler.New(vipertools.MustNew(), handler.Config{
+		ParamsLoader: func(_ context.Context, _ *viper.Viper, _ params.FlagReadOrder) (params.Params, error) {
+			return params.Params{}, errors.New("invalid exclude pattern")
+		},
+	})(func(_ context.Context, _ []heartbeat.Heartbeat) ([]heartbeat.Result, error) {
+		called = true
+
+		return nil, nil
+	})
+
+	res, err := hdl(t.Context(), []heartbeat.Heartbeat{{Entity: entity, EntityType: heartbeat.FileType}})
+	require.Error(t, err)
+
+	assert.False(t, called)
+	assert.Empty(t, res)
 }

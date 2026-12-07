@@ -53,7 +53,7 @@ func TestConfigPrecedence_APIKeyAndSanitize(t *testing.T) {
 		ProjectCfg  string // empty means no .wakatime file next to the entity
 		WantKey     string
 		WantHidden  bool
-		WantErrAuth bool
+		WantSkipped bool
 		Bug         string
 	}{
 		"flag only": {
@@ -147,10 +147,10 @@ func TestConfigPrecedence_APIKeyAndSanitize(t *testing.T) {
 			WantKey:    precedenceGlobalKey,
 			WantHidden: true,
 		},
-		"invalid project api key fails the send batch": {
+		"invalid project api key skips the heartbeat": {
 			Args:        []string{"--key", precedenceFlagKey},
 			ProjectCfg:  "[settings]\napi_key = invalid\n",
-			WantErrAuth: true,
+			WantSkipped: true,
 		},
 	}
 
@@ -170,11 +170,12 @@ func TestConfigPrecedence_APIKeyAndSanitize(t *testing.T) {
 
 			results, err := processWithProjectConfig(t, v, entity)
 
-			if test.WantErrAuth {
-				var errauth api.ErrAuth
+			if test.WantSkipped {
+				var skipped heartbeatpkg.ErrSkipped
 
 				require.Error(t, err)
-				assert.True(t, errors.As(err, &errauth), "expected api.ErrAuth, got %v", err)
+				assert.True(t, errors.As(err, &skipped), "expected heartbeat.ErrSkipped, got %v", err)
+				assert.Empty(t, results)
 
 				return
 			}
@@ -250,7 +251,7 @@ func TestConfigPrecedence_CrossProjectIsolation(t *testing.T) {
 
 // A bad overlay in one project aborts the whole send batch (including heartbeats of other
 // projects), while the offline save path tolerates the same overlay and queues everything.
-func TestConfigPrecedence_InvalidProjectOverlay_SendFailsOfflineSaves(t *testing.T) {
+func TestConfigPrecedence_InvalidProjectOverlay_SkipsAffectedHeartbeats(t *testing.T) {
 	t.Setenv("WAKATIME_API_KEY", "")
 
 	root := t.TempDir()
@@ -259,12 +260,20 @@ func TestConfigPrecedence_InvalidProjectOverlay_SendFailsOfflineSaves(t *testing
 
 	v := newPrecedenceViper(t, "--key", precedenceFlagKey, "--entity", entityGood, "--entity-type", "file")
 
-	_, err := processWithProjectConfig(t, v, entityGood, entityBad)
+	results, err := processWithProjectConfig(t, v, entityGood, entityBad)
 
-	var errauth api.ErrAuth
+	var (
+		errauth api.ErrAuth
+		skipped heartbeatpkg.ErrSkipped
+	)
 
 	require.Error(t, err)
-	assert.True(t, errors.As(err, &errauth), "expected api.ErrAuth, got %v", err)
+	assert.True(t, errors.As(err, &skipped), "expected heartbeat.ErrSkipped, got %v", err)
+	assert.Equal(t, 1, skipped.Count)
+	assert.False(t, errors.As(err, &errauth), "the skip must not look like an auth error, got %v", err)
+
+	require.Len(t, results, 1)
+	assert.Equal(t, entityGood, results[0].Heartbeat.Entity)
 
 	params, err := loadParams(t.Context(), v, paramspkg.FlagReadOrderFlagPrecedence)
 	require.NoError(t, err)
@@ -281,7 +290,7 @@ func TestConfigPrecedence_InvalidProjectOverlay_SendFailsOfflineSaves(t *testing
 	require.NoError(t, err)
 	assert.Equal(t, 2, count)
 
-	// end to end: Run maps the wrapped api.ErrAuth to exitcode.ErrAuth and queues the heartbeat
+	// end to end: Run reports the skipped heartbeat as a config error and does not queue it
 	runQueue := filepath.Join(t.TempDir(), "run.bdb")
 	vRun := newPrecedenceViper(t,
 		"--key", precedenceFlagKey,
@@ -292,11 +301,11 @@ func TestConfigPrecedence_InvalidProjectOverlay_SendFailsOfflineSaves(t *testing
 
 	code, err := Run(log.ToContext(t.Context(), log.New(io.Discard)), vRun)
 	require.Error(t, err)
-	assert.Equal(t, exitcode.ErrAuth, code)
+	assert.Equal(t, exitcode.ErrConfigFileParse, code)
 
 	count, err = offlinepkg.CountHeartbeats(t.Context(), runQueue)
 	require.NoError(t, err)
-	assert.Equal(t, 1, count)
+	assert.Zero(t, count)
 }
 
 // Heartbeat.APIKey and APIURL are tagged json:"-", so the offline queue does not persist the

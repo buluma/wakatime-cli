@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -34,7 +35,10 @@ func New(
 ) heartbeat.HandleOption {
 	return func(next heartbeat.Handle) heartbeat.Handle {
 		return func(ctx context.Context, hh []heartbeat.Heartbeat) ([]heartbeat.Result, error) {
-			var heartbeats []heartbeat.Heartbeat
+			var (
+				heartbeats []heartbeat.Heartbeat
+				configErrs []error
+			)
 
 			logger := *log.Extract(ctx) // make it a shallow copy to avoid modifying the original logger
 
@@ -44,7 +48,13 @@ func New(
 
 				p, ok, err := findProjectConfigFile(ctx, v, h.Entity, h.EntityType, h.IsUnsavedEntity, cfg.ParamsLoader)
 				if err != nil {
-					return nil, fmt.Errorf("failed to find project configuration file: %w", err)
+					// Skip only this heartbeat: falling back to the command-level
+					// config could ignore the project's routing or privacy settings.
+					logger.Errorf("skipping heartbeat for %q: %s", h.Entity, err)
+
+					configErrs = append(configErrs, err)
+
+					continue
 				}
 
 				if ok {
@@ -77,11 +87,25 @@ func New(
 				}
 			}
 
-			if len(heartbeats) == 0 {
-				return []heartbeat.Result{}, nil
+			var configErr error
+			if len(configErrs) > 0 {
+				configErr = heartbeat.ErrSkipped{Count: len(configErrs), Err: errors.Join(configErrs...)}
 			}
 
-			return next(ctx, heartbeats)
+			if len(heartbeats) == 0 {
+				return []heartbeat.Result{}, configErr
+			}
+
+			results, err := next(ctx, heartbeats)
+			if configErr == nil {
+				return results, err
+			}
+
+			if err != nil {
+				return results, errors.Join(err, configErr)
+			}
+
+			return results, configErr
 		}
 	}
 }
@@ -112,7 +136,7 @@ func findProjectConfigFile(
 	// load parameters from viper instance
 	p, err := paramsLoader(ctx, v, params.FlagReadOrderProjectConfigPrecedence)
 	if err != nil {
-		return params.Params{}, false, fmt.Errorf("failed to load project-level parameters: %w", err)
+		return params.Params{}, false, fmt.Errorf("failed to load project-level parameters from %s: %w", fp, err)
 	}
 
 	return p, true, nil
