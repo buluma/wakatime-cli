@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -842,10 +843,10 @@ func (q *Queue) DeleteDuplicates() (int, error) {
 
 		isDuplicate := false
 
-		dedupeKey := h.Entity + queuedDestinationSuffix(h)
+		dedupeKey, window := dedupeIdentity(h)
 
 		for _, keptTime := range kept[dedupeKey] {
-			if math.Abs(h.Time-keptTime) <= readDedupeWindowSeconds {
+			if math.Abs(h.Time-keptTime) <= window {
 				isDuplicate = true
 				break
 			}
@@ -865,6 +866,36 @@ func (q *Queue) DeleteDuplicates() (int, error) {
 	}
 
 	return deleted, nil
+}
+
+// dedupeIdentity returns the key heartbeats are compared under when deleting
+// duplicates, and how far apart in seconds two of them may be to count as one.
+// Nearby heartbeats for an entity are duplicates, but AI events each carry a
+// usage delta for their session, so only the same event queued twice is.
+func dedupeIdentity(h heartbeat.Heartbeat) (string, float64) {
+	key := h.Entity + queuedDestinationSuffix(h)
+
+	if h.AISession == "" {
+		return key, readDedupeWindowSeconds
+	}
+
+	lines := "nil"
+	if h.AILineChanges != nil {
+		lines = strconv.Itoa(*h.AILineChanges)
+	}
+
+	return strings.Join([]string{
+		key,
+		"ai",
+		h.AISession,
+		h.EntityType.String(),
+		h.Category,
+		strconv.FormatInt(h.AIInputTokens, 10),
+		strconv.FormatInt(h.AICachedInputTokens, 10),
+		strconv.FormatInt(h.AIOutputTokens, 10),
+		strconv.Itoa(h.AIPromptLength),
+		lines,
+	}, "\x00"), 0
 }
 
 // queuedHeartbeat is the stored form of a queued heartbeat. Heartbeat leaves

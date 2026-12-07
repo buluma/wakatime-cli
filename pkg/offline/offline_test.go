@@ -2122,3 +2122,74 @@ func corruptBoltPageFlags(t *testing.T, path string, pageID uint64, flags uint16
 	require.NoError(t, err)
 	require.Equal(t, len(data), n)
 }
+
+func TestSync_KeepsDistinctAIEvents(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "")
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+
+	aiEvent := func(at float64, inputTokens int64, project string) heartbeat.Heartbeat {
+		return heartbeat.Heartbeat{
+			AIInputTokens: inputTokens,
+			AISession:     "session-1",
+			Category:      heartbeat.AICodingCategory.String(),
+			Entity:        "/tmp/project/main.go",
+			EntityType:    heartbeat.FileType,
+			Project:       heartbeat.PointerTo(project),
+			Time:          at,
+			UserAgent:     "wakatime/test",
+		}
+	}
+
+	first := aiEvent(1000, 100, "project")
+	second := aiEvent(1000.5, 250, "project")
+	// The same event as first, queued again under another record key.
+	duplicate := aiEvent(1000, 100, "renamed-project")
+	// Human heartbeats keep the time window deduplication.
+	human := heartbeat.Heartbeat{Entity: "/tmp/project/other.go", EntityType: heartbeat.FileType, Time: 1000, UserAgent: "wakatime/test"}
+	nearbyHuman := human
+	nearbyHuman.Time = 1000.5
+
+	db, err := bolt.Open(f.Name(), 0600, nil)
+	require.NoError(t, err)
+
+	err = db.Update(func(tx *bolt.Tx) error {
+		return offline.NewQueue(tx).PushMany([]heartbeat.Heartbeat{first, second, duplicate, human, nearbyHuman})
+	})
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	var sent []heartbeat.Heartbeat
+
+	err = offline.Sync(t.Context(), f.Name(), 10)(func(_ context.Context, hh []heartbeat.Heartbeat) ([]heartbeat.Result, error) {
+		sent = append(sent, hh...)
+
+		results := make([]heartbeat.Result, len(hh))
+		for i := range hh {
+			results[i] = heartbeat.Result{Status: http.StatusCreated, Heartbeat: hh[i]}
+		}
+
+		return results, nil
+	})
+	require.NoError(t, err)
+
+	var (
+		aiEvents    int
+		inputTokens int64
+		humans      int
+	)
+
+	for _, h := range sent {
+		if h.AISession == "" {
+			humans++
+			continue
+		}
+
+		aiEvents++
+		inputTokens += h.AIInputTokens
+	}
+
+	assert.Equal(t, 2, aiEvents)
+	assert.Equal(t, int64(350), inputTokens)
+	assert.Equal(t, 1, humans)
+}
