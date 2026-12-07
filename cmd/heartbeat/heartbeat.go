@@ -41,11 +41,25 @@ func Run(ctx context.Context, v *viper.Viper) (int, error) {
 	if err != nil {
 		logger.Errorf("sending heartbeats failed: %s", err)
 
-		if errSave := offlinecmd.SaveHeartbeats(ctx, v, queueFilepath, renderUserAgents(ctx, heartbeats)); errSave != nil {
-			return exitcode.ErrConfigFileParse, fmt.Errorf("failed to save heartbeats to offline queue: %s", errSave)
+		// Only an auth error means the api key or connection settings are
+		// invalid; plugins react to that exit code, e.g. by asking for a key.
+		code := exitcode.ErrGeneric
+
+		var errauth api.ErrAuth
+		if errors.As(err, &errauth) {
+			code = errauth.ExitCode()
 		}
 
-		return exitcode.ErrAuth, fmt.Errorf("failed to load heartbeat command parameters: %w", err)
+		// A failed save loses the heartbeats, but the cause stays the reported error.
+		if errSave := offlinecmd.SaveHeartbeats(ctx, v, queueFilepath, renderUserAgents(ctx, heartbeats)); errSave != nil {
+			return code, fmt.Errorf(
+				"failed to load heartbeat command parameters: %w; failed to save heartbeats to offline queue: %s",
+				err,
+				errSave,
+			)
+		}
+
+		return code, fmt.Errorf("failed to load heartbeat command parameters: %w", err)
 	}
 
 	err = SendHeartbeats(ctx, v, params, queueFilepath, heartbeats)
