@@ -685,6 +685,32 @@ func TestWrite_PreservesFileModeAndSymlink(t *testing.T) {
 	assert.Contains(t, string(contents), "debug = true")
 }
 
+func TestWrite_OpenFileOnWindowsFallsBackToInPlace(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("only Windows refuses to replace a file that is open")
+	}
+
+	path := filepath.Join(t.TempDir(), "internal.cfg")
+
+	require.NoError(t, os.WriteFile(path, []byte("[internal]\n"), 0o600))
+
+	held, err := os.Open(path) // nolint:gosec // test file
+	require.NoError(t, err)
+
+	defer held.Close()
+
+	w, err := ini.NewWriter(t.Context(), viper.New(), func(context.Context, *viper.Viper) (string, error) {
+		return path, nil
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, w.Write(t.Context(), "internal", map[string]string{"key": "value"}))
+
+	contents, err := os.ReadFile(path) // nolint:gosec // test file
+	require.NoError(t, err)
+	assert.Contains(t, string(contents), "key = value")
+}
+
 func TestWrite_ReadOnlyDirectoryFallsBackToInPlace(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("needs a directory the current user cannot write to")

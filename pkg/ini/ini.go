@@ -154,7 +154,8 @@ func (w *WriterConfig) Write(ctx context.Context, section string, keyValue map[s
 // renames it into place, so an interrupted write or a concurrent reader never
 // sees a truncated config. A symlinked config is updated at its target and
 // keeps its file mode. When no temporary file can be created next to it, for
-// example in a read-only directory, it falls back to writing in place.
+// example in a read-only directory, or when Windows refuses to replace a file
+// another process holds open, it falls back to writing in place.
 func saveAtomically(ctx context.Context, file *ini.File, configFilepath string) error {
 	target, err := filepath.EvalSymlinks(configFilepath)
 	if err != nil {
@@ -195,7 +196,17 @@ func saveAtomically(ctx context.Context, file *ini.File, configFilepath string) 
 		return fmt.Errorf("failed to set config file mode: %s", err)
 	}
 
-	return renameWithRetry(tmp.Name(), target)
+	if err := renameWithRetry(tmp.Name(), target); err != nil {
+		if runtime.GOOS != "windows" {
+			return err
+		}
+
+		log.Extract(ctx).Debugf("failed to replace config file, writing in place: %s", err)
+
+		return file.SaveTo(target)
+	}
+
+	return nil
 }
 
 // renameWithRetry replaces target with source. On Windows the rename fails
