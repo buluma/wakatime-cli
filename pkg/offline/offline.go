@@ -2,6 +2,8 @@ package offline
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -536,7 +538,9 @@ func openDB(ctx context.Context, filepath string) (db *bolt.DB, _ func(), err er
 		}
 	}()
 
-	db, err = bolt.Open(filepath, 0644, &bolt.Options{Timeout: 30 * time.Second})
+	// The queue can hold API keys pinned by project-level .wakatime files, so
+	// like the config file it is readable by its owner only.
+	db, err = bolt.Open(filepath, 0600, &bolt.Options{Timeout: 30 * time.Second})
 	if err != nil {
 		if isCorruptDBError(err) {
 			return nil, nil, resetCorruptDBError(filepath, fmt.Errorf("failed to open db file: %w", err))
@@ -545,9 +549,14 @@ func openDB(ctx context.Context, filepath string) (db *bolt.DB, _ func(), err er
 		return nil, nil, fmt.Errorf("failed to open db file: %w", err)
 	}
 
-	return db, func() {
-		logger := log.Extract(ctx)
+	logger := log.Extract(ctx)
 
+	// bolt.Open only applies the mode to a new file; tighten older queues too.
+	if err := os.Chmod(filepath, 0600); err != nil {
+		logger.Debugf("failed to restrict db file permissions: %s", err)
+	}
+
+	return db, func() {
 		// recover from panic when closing db
 		defer func() {
 			if r := recover(); r != nil {
@@ -651,9 +660,7 @@ func (q *Queue) PopMany(limit int) ([]heartbeat.Heartbeat, error) {
 			break
 		}
 
-		var h heartbeat.Heartbeat
-
-		err := json.Unmarshal(value, &h)
+		h, err := decodeQueuedHeartbeat(value)
 		if err != nil {
 			return nil, fmt.Errorf("failed to json unmarshal heartbeat data: %w", err)
 		}
@@ -679,14 +686,16 @@ func (q *Queue) PushMany(hh []heartbeat.Heartbeat) error {
 	}
 
 	for _, h := range hh {
-		data, err := json.Marshal(h)
+		data, err := encodeQueuedHeartbeat(h)
 		if err != nil {
 			return fmt.Errorf("failed to json marshal heartbeat: %w", err)
 		}
 
-		err = b.Put([]byte(h.ID()), data)
+		id := h.ID() + queuedDestinationSuffix(h)
+
+		err = b.Put([]byte(id), data)
 		if err != nil {
-			return fmt.Errorf("failed to store heartbeat with id %q: %w", h.ID(), err)
+			return fmt.Errorf("failed to store heartbeat with id %q: %w", id, err)
 		}
 	}
 
@@ -710,9 +719,7 @@ func (q *Queue) ReadMany(limit int) ([]heartbeat.Heartbeat, error) {
 			break
 		}
 
-		var h heartbeat.Heartbeat
-
-		err := json.Unmarshal(value, &h)
+		h, err := decodeQueuedHeartbeat(value)
 		if err != nil {
 			return nil, fmt.Errorf("failed to json unmarshal heartbeat data: %w", err)
 		}
@@ -735,16 +742,16 @@ func (q *Queue) DeleteDuplicates() (int, error) {
 
 	c := b.Cursor()
 	for key, value := c.First(); key != nil; key, value = c.Next() {
-		var h heartbeat.Heartbeat
-
-		err := json.Unmarshal(value, &h)
+		h, err := decodeQueuedHeartbeat(value)
 		if err != nil {
 			return 0, fmt.Errorf("failed to json unmarshal heartbeat data: %w", err)
 		}
 
 		isDuplicate := false
 
-		for _, keptTime := range kept[h.Entity] {
+		dedupeKey := h.Entity + queuedDestinationSuffix(h)
+
+		for _, keptTime := range kept[dedupeKey] {
 			if math.Abs(h.Time-keptTime) <= readDedupeWindowSeconds {
 				isDuplicate = true
 				break
@@ -761,8 +768,63 @@ func (q *Queue) DeleteDuplicates() (int, error) {
 			continue
 		}
 
-		kept[h.Entity] = append(kept[h.Entity], h.Time)
+		kept[dedupeKey] = append(kept[dedupeKey], h.Time)
 	}
 
 	return deleted, nil
+}
+
+// queuedHeartbeat is the stored form of a queued heartbeat. Heartbeat leaves
+// its API key and URL out of JSON so they are never sent in a request body;
+// the queue keeps them only for a destination pinned by a project-level
+// .wakatime file, which the global configuration used when syncing cannot
+// derive again. Records without them are routed as before, from the global
+// configuration at sync time.
+type queuedHeartbeat struct {
+	heartbeat.Heartbeat
+
+	QueuedAPIKey string `json:"wakatime_cli_queued_api_key,omitempty"`
+	QueuedAPIURL string `json:"wakatime_cli_queued_api_url,omitempty"`
+}
+
+func encodeQueuedHeartbeat(h heartbeat.Heartbeat) ([]byte, error) {
+	queued := queuedHeartbeat{Heartbeat: h}
+
+	if h.APIDestinationPinned {
+		queued.QueuedAPIKey = h.APIKey
+		queued.QueuedAPIURL = h.APIURL
+	}
+
+	return json.Marshal(queued)
+}
+
+func decodeQueuedHeartbeat(data []byte) (heartbeat.Heartbeat, error) {
+	var queued queuedHeartbeat
+
+	if err := json.Unmarshal(data, &queued); err != nil {
+		return heartbeat.Heartbeat{}, err
+	}
+
+	h := queued.Heartbeat
+
+	if queued.QueuedAPIKey != "" {
+		h.APIKey = queued.QueuedAPIKey
+		h.APIURL = queued.QueuedAPIURL
+		h.APIDestinationPinned = true
+	}
+
+	return h, nil
+}
+
+// queuedDestinationSuffix keeps copies of one heartbeat for different pinned
+// destinations apart in the queue. It is a digest so the API key never
+// appears in record keys or logs.
+func queuedDestinationSuffix(h heartbeat.Heartbeat) string {
+	if !h.APIDestinationPinned {
+		return ""
+	}
+
+	sum := sha256.Sum256([]byte(h.APIURL + "|" + h.APIKey))
+
+	return "-" + hex.EncodeToString(sum[:8])
 }

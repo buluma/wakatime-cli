@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -170,4 +171,32 @@ func openTestQueueDB(t *testing.T) *bolt.DB {
 	require.NoError(t, err)
 
 	return db
+}
+
+func TestOpenDBRestrictsFileToOwner(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix file permissions")
+	}
+
+	for name, existing := range map[string]bool{"new file": false, "existing world-readable file": true} {
+		t.Run(name, func(t *testing.T) {
+			dbFile := filepath.Join(t.TempDir(), "offline.bdb")
+
+			if existing {
+				db, closeDB, err := openDB(t.Context(), dbFile)
+				require.NoError(t, err)
+				require.NotNil(t, db)
+				closeDB()
+				require.NoError(t, os.Chmod(dbFile, 0o644))
+			}
+
+			_, closeDB, err := openDB(t.Context(), dbFile)
+			require.NoError(t, err)
+			closeDB()
+
+			info, err := os.Stat(dbFile)
+			require.NoError(t, err)
+			assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+		})
+	}
 }

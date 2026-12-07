@@ -888,16 +888,15 @@ func aiModelUserAgentToken(model string, complexity string) string {
 }
 
 func aiUserAgent(entity string, userAgents map[string]string, fallback string, parser string) string {
-	existing := fallback
-	if fromHeartbeat, found := userAgents[entity]; found && fromHeartbeat != "" {
-		existing = fromHeartbeat
+	existing := aiEntityUserAgent(entity, userAgents, fallback)
+	if existing == "" {
+		return canonicalAgentToken(parser)
 	}
 
-	if existing != "" {
-		return userAgentWithAgentProduct(existing, parser, userAgentHasFileContext(existing, userAgents))
-	}
+	attribution := parseAIAttribution(existing)
+	attribution.addAgent(parser, userAgentHasFileContext(existing, userAgents))
 
-	return canonicalAgentToken(parser)
+	return attribution.String()
 }
 
 func aiUserAgentWithModel(
@@ -932,45 +931,142 @@ func aiUserAgentWithModelTokenAndEditor(
 	modelToken string,
 	editor string,
 ) string {
-	existing := fallback
-	if fromHeartbeat, found := userAgents[entity]; found && fromHeartbeat != "" {
-		existing = fromHeartbeat
-	}
+	existing := aiEntityUserAgent(entity, userAgents, fallback)
 
-	hasFileContext := userAgentHasFileContext(existing, userAgents)
+	attribution := parseAIAttribution(existing)
+	attribution.separateModel(fallback, modelToken)
+	attribution.addAgent(editor, userAgentHasFileContext(existing, userAgents))
 
-	existing, previousModel := userAgentWithoutModel(existing, fallback, modelToken)
-	if modelToken == "" {
-		modelToken = previousModel
-	}
-
-	existing = userAgentWithAgentProduct(existing, editor, hasFileContext)
-
-	return userAgentWithPrependedAgent(existing, modelToken)
+	return attribution.String()
 }
 
-// userAgentWithoutModel separates an existing model before selecting the host
-// editor. The raw caller plugin chain and known IDE metadata establish the
-// editor's position without maintaining a list of model families.
-func userAgentWithoutModel(userAgent string, fallback string, model string) (string, string) {
-	header, products := splitUserAgent(userAgent)
-	fields := strings.Fields(products)
-	previousModel := ""
-
-	if userAgentHasLeadingModel(fields, userAgentProductFields(fallback), model) {
-		previousModel = fields[0]
-		fields = fields[1:]
+// aiEntityUserAgent prefers the plugin chain observed on the entity's own file
+// heartbeat and falls back to the caller's plugin chain.
+func aiEntityUserAgent(entity string, userAgents map[string]string, fallback string) string {
+	if fromHeartbeat, found := userAgents[entity]; found && fromHeartbeat != "" {
+		return fromHeartbeat
 	}
 
-	filtered := make([]string, 0, len(fields))
+	return fallback
+}
 
-	for _, field := range fields {
+// aiAttribution is the single internal representation of an AI user agent.
+// It owns the order of the parts that the API reads: the optional CLI header,
+// then the model, then the host editor, AI agents and remaining plugin
+// products. Parsers describe what they observed through its methods instead of
+// reordering user agent strings themselves.
+type aiAttribution struct {
+	header   string
+	model    string
+	products []string
+}
+
+// parseAIAttribution splits a user agent into its CLI header and plugin
+// products. A leading model is only recognized by separateModel, because that
+// needs the caller's plugin chain and the model being attributed.
+func parseAIAttribution(userAgent string) aiAttribution {
+	header, products := splitUserAgent(userAgent)
+
+	return aiAttribution{header: header, products: strings.Fields(products)}
+}
+
+// separateModel takes an existing model out of the products before the host
+// editor is selected. The raw caller plugin chain and known IDE metadata
+// establish the editor's position without maintaining a list of model
+// families. The new model replaces the previous one; without a new model the
+// previous one is kept.
+func (a *aiAttribution) separateModel(fallback string, model string) {
+	previousModel := ""
+
+	if userAgentHasLeadingModel(a.products, userAgentProductFields(fallback), model) {
+		previousModel = a.products[0]
+		a.products = a.products[1:]
+	}
+
+	filtered := make([]string, 0, len(a.products))
+
+	for _, field := range a.products {
 		if model == "" || !strings.EqualFold(field, model) {
 			filtered = append(filtered, field)
 		}
 	}
 
-	return strings.TrimSpace(header + " " + strings.Join(filtered, " ")), previousModel
+	a.products = filtered
+
+	if model == "" {
+		model = previousModel
+	}
+
+	a.model = model
+}
+
+// addAgent records an agent without taking the editor slot away from a host
+// IDE. With a host token the order is host, agent, other plugins. Without one,
+// the agent stays in front and is the editor.
+func (a *aiAttribution) addAgent(agent string, hasFileContext bool) {
+	agent = canonicalAgentToken(agent)
+	if agent == "" {
+		return
+	}
+
+	fields := a.products
+	updated := make([]string, 0, len(fields)+2)
+	host := ""
+
+	if hostAt, ok := hostEditorFieldIndex(fields, hasFileContext); ok {
+		host = fields[hostAt]
+		updated = append(updated, host)
+		fields = append(fields[:hostAt], fields[hostAt+1:]...)
+	}
+
+	for _, token := range strings.Fields(agent) {
+		if host != "" && strings.EqualFold(userAgentProduct(host), userAgentProduct(token)) {
+			continue
+		}
+
+		var existing string
+
+		existing, fields = takeUserAgentProduct(fields, token)
+		updated = append(updated, existing)
+	}
+
+	updated = append(updated, fields...)
+	a.products = updated
+}
+
+// String renders the outgoing user agent. The model leads the products and
+// appears only once.
+func (a aiAttribution) String() string {
+	parts := make([]string, 0, len(a.products)+2)
+	if a.header != "" {
+		parts = append(parts, a.header)
+	}
+
+	if a.model != "" {
+		parts = append(parts, a.model)
+	}
+
+	for _, field := range a.products {
+		if a.model == "" || !strings.EqualFold(field, a.model) {
+			parts = append(parts, field)
+		}
+	}
+
+	return strings.Join(parts, " ")
+}
+
+// leadingProduct identifies the attribution for merging: the model when one
+// is present, otherwise the first plugin product.
+func (a aiAttribution) leadingProduct() string {
+	if a.model != "" {
+		return strings.ToLower(a.model)
+	}
+
+	if len(a.products) == 0 {
+		return ""
+	}
+
+	return strings.ToLower(a.products[0])
 }
 
 func userAgentHasLeadingModel(fields []string, fallback []string, model string) bool {
@@ -1011,20 +1107,10 @@ func userAgentHasLeadingModel(fields []string, fallback []string, model string) 
 }
 
 func userAgentWithPrependedAgent(userAgent string, agent string) string {
-	if agent == "" {
-		return userAgent
-	}
+	attribution := parseAIAttribution(userAgent)
+	attribution.model = agent
 
-	header, products := splitUserAgent(userAgent)
-	fields := []string{agent}
-
-	for _, field := range strings.Fields(products) {
-		if !strings.EqualFold(field, agent) {
-			fields = append(fields, field)
-		}
-	}
-
-	return strings.TrimSpace(header + " " + strings.Join(fields, " "))
+	return attribution.String()
 }
 
 // userAgentHasFileContext confirms that the selected plugin was observed on
@@ -1087,40 +1173,13 @@ func canonicalAgentToken(name string) string {
 	return product + "/" + version
 }
 
-// userAgentWithAgentProduct records an agent without taking the editor slot
-// away from a host IDE. With a host token the order is host, agent, other
-// plugins. Without one, the agent stays in front and is the editor.
+// userAgentWithAgentProduct records an agent in a user agent string. See
+// aiAttribution.addAgent for the ordering rules.
 func userAgentWithAgentProduct(userAgent string, agent string, hasFileContext bool) string {
-	agent = canonicalAgentToken(agent)
-	if agent == "" {
-		return userAgent
-	}
+	attribution := parseAIAttribution(userAgent)
+	attribution.addAgent(agent, hasFileContext)
 
-	header, products := splitUserAgent(userAgent)
-	fields := strings.Fields(products)
-	updated := make([]string, 0, len(fields)+2)
-	host := ""
-
-	if hostAt, ok := hostEditorFieldIndex(fields, hasFileContext); ok {
-		host = fields[hostAt]
-		updated = append(updated, host)
-		fields = append(fields[:hostAt], fields[hostAt+1:]...)
-	}
-
-	for _, token := range strings.Fields(agent) {
-		if host != "" && strings.EqualFold(userAgentProduct(host), userAgentProduct(token)) {
-			continue
-		}
-
-		var existing string
-
-		existing, fields = takeUserAgentProduct(fields, token)
-		updated = append(updated, existing)
-	}
-
-	updated = append(updated, fields...)
-
-	return strings.TrimSpace(header + " " + strings.Join(updated, " "))
+	return attribution.String()
 }
 
 // takeUserAgentProduct preserves an existing product's spelling and version
@@ -1456,12 +1515,7 @@ func sameHeartbeat(a, b heartbeat.Heartbeat) bool {
 }
 
 func firstUserAgentToken(userAgent string) string {
-	fields := userAgentProductFields(userAgent)
-	if len(fields) == 0 {
-		return ""
-	}
-
-	return strings.ToLower(fields[0])
+	return parseAIAttribution(userAgent).leadingProduct()
 }
 
 func mergeHeartbeatCounts(dst *heartbeat.Heartbeat, src heartbeat.Heartbeat) {

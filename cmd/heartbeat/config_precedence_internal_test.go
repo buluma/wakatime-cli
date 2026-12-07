@@ -302,10 +302,6 @@ func TestConfigPrecedence_InvalidProjectOverlay_SendFailsOfflineSaves(t *testing
 // Heartbeat.APIKey and APIURL are tagged json:"-", so the offline queue does not persist the
 // destination resolved from a project overlay. offlinesync re-derives it from the global config only.
 func TestConfigPrecedence_OfflineQueueKeepsProjectAPIKey(t *testing.T) {
-	t.Skip("WAKA-32 known bug: a .wakatime api_key overlay is lost once a heartbeat goes through the " +
-		"offline queue (Heartbeat.APIKey is json:\"-\" and offlinesync only uses global API params), " +
-		"so queued heartbeats of that project are later synced with the global/flag key")
-
 	t.Setenv("WAKATIME_API_KEY", "")
 
 	var authHeaders []string

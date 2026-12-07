@@ -88,6 +88,7 @@ func initHandleOptions() []handler.Preprocessor {
 		handler.WithHeartbeatFiltering(),
 		handler.WithAIFiltering(),
 		handler.WithRemoteDetection(),
+		handler.WithAPIKeyReplacing(),
 		handler.WithFileStatsDetection(),
 		handler.WithLanguageDetection(),
 		handler.WithDependencyDetection(),

@@ -1035,12 +1035,15 @@ func (g Claude) userAgent(entity string, version string, model string, complexit
 	if !ideSession {
 		// Foreground apps and file heartbeats do not establish IDE membership.
 		// Only the native caller's plugin chain belongs to a standalone session.
+		attribution := aiAttribution{model: modelToken, products: []string{cli}}
+
 		caller := userAgentProduct(firstUserAgentToken(g.FallbackUserAgent))
 		if strings.EqualFold(caller, userAgentProduct(cli)) {
-			return userAgentWithPrependedAgent(g.FallbackUserAgent, modelToken)
+			attribution = parseAIAttribution(g.FallbackUserAgent)
+			attribution.model = modelToken
 		}
 
-		return strings.TrimSpace(modelToken + " " + cli)
+		return attribution.String()
 	}
 
 	return aiUserAgentWithModelAndEditor(

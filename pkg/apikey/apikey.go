@@ -62,6 +62,11 @@ func WithReplacing(config Config) heartbeat.HandleOption {
 			var result []heartbeat.Heartbeat
 
 			for _, h := range hh {
+				if h.APIDestinationPinned {
+					result = append(result, h)
+					continue
+				}
+
 				// Use a map to deduplicate destinations by url|key
 				destinations := make(map[string]destination)
 
