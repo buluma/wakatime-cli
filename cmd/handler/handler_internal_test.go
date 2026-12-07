@@ -11,6 +11,7 @@ import (
 	paramspkg "github.com/wakatime/wakatime-cli/pkg/params"
 	"github.com/wakatime/wakatime-cli/pkg/vipertools"
 
+	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -155,4 +156,47 @@ func TestFindProjectConfigFile_ParamsLoader_Err(t *testing.T) {
 
 	assert.False(t, ok)
 	assert.Equal(t, paramspkg.Params{}, params)
+}
+
+func TestProjectViper(t *testing.T) {
+	dir := t.TempDir()
+
+	global := filepath.Join(dir, ".wakatime.cfg")
+	require.NoError(t, os.WriteFile(global,
+		[]byte("[settings]\napi_key = global-key\ntimeout = 30\nhide_file_names = true\n"), 0o600))
+
+	project := filepath.Join(dir, ".wakatime")
+	require.NoError(t, os.WriteFile(project, []byte("[settings]\nhide_branch_names = true\n"), 0o600))
+
+	flags := pflag.NewFlagSet("test", pflag.ContinueOnError)
+	flags.String("key", "", "")
+	flags.Int("timeout", 120, "")
+	flags.Bool("hide-file-names", false, "")
+	require.NoError(t, flags.Parse([]string{"--key", "flag-key"}))
+
+	v := vipertools.MustNew()
+	require.NoError(t, v.BindPFlags(flags))
+	v.SetConfigType("ini")
+	v.SetConfigFile(global)
+	require.NoError(t, v.MergeInConfig())
+
+	projectV, err := projectViper(v, project)
+	require.NoError(t, err)
+
+	// the explicit flag still beats the global config the project file leaves alone
+	assert.Equal(t, "flag-key", projectV.GetString("key"))
+	assert.False(t, projectV.IsSet("settings.api_key"))
+
+	// unset flags are left out, so their defaults cannot hide global config
+	assert.False(t, projectV.IsSet("hide-file-names"))
+	assert.True(t, projectV.GetBool("settings.hide_file_names"))
+	assert.False(t, projectV.IsSet("timeout"))
+	assert.Equal(t, 30, projectV.GetInt("settings.timeout"))
+
+	// the project file is layered on top
+	assert.True(t, projectV.GetBool("settings.hide_branch_names"))
+
+	// the command-level viper is not modified
+	assert.Equal(t, "global-key", v.GetString("settings.api_key"))
+	assert.False(t, v.IsSet("settings.hide_branch_names"))
 }

@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -926,6 +927,34 @@ func LoadAIParams(ctx context.Context, v *viper.Viper, _ FlagReadOrder) (AIParam
 			v.GetBool("settings.sync_ai_disabled"),
 		Exclude: excludePatterns,
 	}, nil
+}
+
+// FlagReadOrderGroups returns the keys of every parameter whose precedence
+// depends on FlagReadOrder, each group in flag precedence order. The first key
+// set in a group is the value used without a project-level configuration file.
+func FlagReadOrderGroups() [][]string {
+	orders := []map[FlagReadOrder][]string{
+		apiKeyOrder,
+		guessLanguageOrder,
+		excludeUnknownProjectOrder,
+		includeOnlyWithProjectFileOrder,
+		hideBranchNamesOrder,
+		hideDependenciesOrder,
+		hideProjectNamesOrder,
+		hideFileNamesOrder,
+		hideProjectFolderOrder,
+		disableOfflineOrder,
+		heartbeatRateLimitOrder,
+		todayCategoriesOrder,
+		todayMaxCategoriesOrder,
+	}
+
+	groups := make([][]string, 0, len(orders))
+	for _, order := range orders {
+		groups = append(groups, slices.Clone(order[FlagReadOrderFlagPrecedence]))
+	}
+
+	return groups
 }
 
 // LoadOfflineParams loads offline params from viper.Viper instance.
