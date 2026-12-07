@@ -2146,7 +2146,12 @@ func TestSync_KeepsDistinctAIEvents(t *testing.T) {
 	// The same event as first, queued again under another record key.
 	duplicate := aiEvent(1000, 100, "renamed-project")
 	// Human heartbeats keep the time window deduplication.
-	human := heartbeat.Heartbeat{Entity: "/tmp/project/other.go", EntityType: heartbeat.FileType, Time: 1000, UserAgent: "wakatime/test"}
+	human := heartbeat.Heartbeat{
+		Entity:     "/tmp/project/other.go",
+		EntityType: heartbeat.FileType,
+		Time:       1000,
+		UserAgent:  "wakatime/test",
+	}
 	nearbyHuman := human
 	nearbyHuman.Time = 1000.5
 
@@ -2161,7 +2166,9 @@ func TestSync_KeepsDistinctAIEvents(t *testing.T) {
 
 	var sent []heartbeat.Heartbeat
 
-	err = offline.Sync(t.Context(), f.Name(), 10)(func(_ context.Context, hh []heartbeat.Heartbeat) ([]heartbeat.Result, error) {
+	syncFn := offline.Sync(t.Context(), f.Name(), 10)
+
+	err = syncFn(func(_ context.Context, hh []heartbeat.Heartbeat) ([]heartbeat.Result, error) {
 		sent = append(sent, hh...)
 
 		results := make([]heartbeat.Result, len(hh))
