@@ -64,7 +64,13 @@ func New(
 					return nil, fmt.Errorf("failed to process heartbeat: %w", err)
 				}
 
+				pinned := ok && apiDestinationDiffers(cfg.Params.API, effectiveParams.API)
+
 				for _, r := range res {
+					if pinned && r.Heartbeat.APIKey != "" {
+						r.Heartbeat.APIDestinationPinned = true
+					}
+
 					heartbeats = append(heartbeats, r.Heartbeat)
 				}
 			}
@@ -129,4 +135,34 @@ func (noop) SendHeartbeats(_ context.Context, hh []heartbeat.Heartbeat) ([]heart
 	}
 
 	return results, nil
+}
+
+// apiDestinationDiffers reports whether a project-level configuration routes
+// heartbeats differently from the command-level configuration. Only then does
+// a heartbeat's destination need to survive the offline queue.
+func apiDestinationDiffers(global params.API, project params.API) bool {
+	if global.Key != project.Key || global.URL != project.URL {
+		return true
+	}
+
+	if len(global.KeyPatterns) != len(project.KeyPatterns) || len(global.URLPatterns) != len(project.URLPatterns) {
+		return true
+	}
+
+	for i, pattern := range global.KeyPatterns {
+		other := project.KeyPatterns[i]
+		if pattern.APIKey != other.APIKey || pattern.Regex.String() != other.Regex.String() {
+			return true
+		}
+	}
+
+	for i, pattern := range global.URLPatterns {
+		other := project.URLPatterns[i]
+		if pattern.APIURL != other.APIURL || pattern.APIKey != other.APIKey ||
+			pattern.Regex.String() != other.Regex.String() {
+			return true
+		}
+	}
+
+	return false
 }
