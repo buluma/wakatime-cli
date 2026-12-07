@@ -1,6 +1,11 @@
 package offline_test
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
 	"testing"
 
 	"github.com/wakatime/wakatime-cli/pkg/heartbeat"
@@ -140,4 +145,50 @@ func TestQueue_ReadsRecordsWithoutDestination(t *testing.T) {
 	assert.False(t, popped[0].APIDestinationPinned)
 	assert.Empty(t, popped[0].APIKey)
 	assert.Empty(t, popped[0].APIURL)
+}
+
+func TestWithQueue_RequeuesOnlyFailedDestination(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "")
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+
+	// The heartbeat command splits a heartbeat into one copy per destination
+	// before it reaches the queue.
+	accepted := destinationHeartbeat("https://a.example/api/v1", "00000000-0000-4000-8000-00000000000a", false)
+	rejected := destinationHeartbeat("https://b.example/api/v1", "00000000-0000-4000-8000-00000000000b", false)
+	sendErr := errors.New("authentication failed")
+
+	handle := offline.WithQueue(f.Name())(func(_ context.Context, hh []heartbeat.Heartbeat) ([]heartbeat.Result, error) {
+		require.Len(t, hh, 2)
+
+		return []heartbeat.Result{
+			{Status: http.StatusCreated, Heartbeat: hh[0]},
+			{Errors: []string{sendErr.Error()}, Heartbeat: hh[1]},
+		}, sendErr
+	})
+
+	_, err = handle(t.Context(), []heartbeat.Heartbeat{accepted, rejected})
+	require.ErrorIs(t, err, sendErr)
+
+	stored, err := offline.ReadHeartbeats(t.Context(), f.Name(), 10)
+	require.NoError(t, err)
+	require.Len(t, stored, 1)
+
+	// Routing is derived again when syncing, skipping the destination that
+	// already accepted the heartbeat. The digest never exposes the API key.
+	assert.Empty(t, stored[0].APIKey)
+	assert.Equal(t,
+		[]string{heartbeat.DestinationDigest(accepted.APIURL, accepted.APIKey)},
+		stored[0].DeliveredDestinations,
+	)
+}
+
+func TestQueue_DeliveredDestinationsStayOutOfRequestBody(t *testing.T) {
+	h := destinationHeartbeat("https://a.example/api/v1", "00000000-0000-4000-8000-00000000000a", false)
+	h.DeliveredDestinations = []string{"0123456789abcdef"}
+
+	body, err := json.Marshal(h)
+	require.NoError(t, err)
+
+	assert.NotContains(t, string(body), "0123456789abcdef")
 }

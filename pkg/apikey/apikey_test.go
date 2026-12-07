@@ -316,3 +316,34 @@ func TestWithReplacing_KeepsPinnedDestination(t *testing.T) {
 	_, err := h(t.Context(), []heartbeat.Heartbeat{pinned})
 	require.NoError(t, err)
 }
+
+func TestWithReplacing_SkipsDeliveredDestinations(t *testing.T) {
+	config := apikey.Config{
+		DefaultAPIKey: "00000000-0000-4000-8000-000000000000",
+		DefaultAPIURL: "https://api.wakatime.com/api/v1",
+		URLPatterns: []apikey.URLPattern{
+			{
+				APIURL: "https://work.example.com/api/v1",
+				APIKey: "00000000-0000-4000-8000-000000000001",
+				Regex:  regex.NewRegexpWrap(regexp.MustCompile(`.work.`)),
+			},
+		},
+	}
+
+	h := heartbeat.Heartbeat{
+		DeliveredDestinations: []string{heartbeat.DestinationDigest(config.DefaultAPIURL, config.DefaultAPIKey)},
+		Entity:                "/work/project/main.go",
+	}
+
+	opt := apikey.WithReplacing(config)
+	handler := opt(func(_ context.Context, hh []heartbeat.Heartbeat) ([]heartbeat.Result, error) {
+		require.Len(t, hh, 1)
+		assert.Equal(t, "https://work.example.com/api/v1", hh[0].APIURL)
+		assert.Equal(t, "00000000-0000-4000-8000-000000000001", hh[0].APIKey)
+
+		return []heartbeat.Result{{Status: 201}}, nil
+	})
+
+	_, err := handler(t.Context(), []heartbeat.Heartbeat{h})
+	require.NoError(t, err)
+}

@@ -16,6 +16,7 @@ import (
 	"github.com/wakatime/wakatime-cli/cmd/offlinesync"
 	"github.com/wakatime/wakatime-cli/pkg/exitcode"
 	"github.com/wakatime/wakatime-cli/pkg/heartbeat"
+	"github.com/wakatime/wakatime-cli/pkg/offline"
 	"github.com/wakatime/wakatime-cli/pkg/params"
 
 	"github.com/spf13/viper"
@@ -672,4 +673,117 @@ func resetSingleton(t *testing.T) {
 	t.Helper()
 
 	params.Once = sync.Once{}
+}
+
+func TestSyncOfflineActivity_RetriesOnlyFailedDestination(t *testing.T) {
+	resetSingleton(t)
+
+	defaultAPIURL, defaultRouter, closeDefault := setupTestServer()
+	defer closeDefault()
+
+	customAPIURL, customRouter, closeCustom := setupTestServer()
+	defer closeCustom()
+
+	var (
+		mu                sync.Mutex
+		defaultCalls      int
+		customCalls       int
+		customRejectsAuth = true
+	)
+
+	respond := func(w http.ResponseWriter, req *http.Request) {
+		var hh []heartbeat.Heartbeat
+
+		err := json.NewDecoder(req.Body).Decode(&hh)
+		require.NoError(t, err)
+
+		responses := make([][]any, 0, len(hh))
+		for _, h := range hh {
+			responses = append(responses, []any{
+				map[string]any{"data": map[string]string{"id": h.Entity}},
+				http.StatusCreated,
+			})
+		}
+
+		w.WriteHeader(http.StatusCreated)
+
+		err = json.NewEncoder(w).Encode(map[string]any{"responses": responses})
+		require.NoError(t, err)
+	}
+
+	defaultRouter.HandleFunc("/users/current/heartbeats.bulk", func(w http.ResponseWriter, req *http.Request) {
+		mu.Lock()
+		defaultCalls++
+		mu.Unlock()
+
+		respond(w, req)
+	})
+
+	customRouter.HandleFunc("/users/current/heartbeats.bulk", func(w http.ResponseWriter, req *http.Request) {
+		mu.Lock()
+		customCalls++
+		reject := customRejectsAuth
+		mu.Unlock()
+
+		if reject {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+
+		respond(w, req)
+	})
+
+	f, err := os.CreateTemp(t.TempDir(), "")
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+
+	db, err := bolt.Open(f.Name(), 0600, nil)
+	require.NoError(t, err)
+
+	workHeartbeat, err := json.Marshal(heartbeat.Heartbeat{
+		Category:   "coding",
+		Entity:     "/work/projects/main.go",
+		EntityType: heartbeat.FileType,
+		Project:    heartbeat.PointerTo("wakatime-cli"),
+		Time:       1592868367.219124,
+		UserAgent:  "wakatime/13.0.6",
+	})
+	require.NoError(t, err)
+
+	insertHeartbeatRecords(t, db, "heartbeats", []heartbeatRecord{
+		{
+			ID:        "1592868367.219124-file-coding-wakatime-cli-heartbeat-/work/projects/main.go-true",
+			Heartbeat: string(workHeartbeat),
+		},
+	})
+
+	require.NoError(t, db.Close())
+
+	v := viper.New()
+	v.Set("api-url", defaultAPIURL)
+	v.Set("key", "00000000-0000-4000-8000-000000000000")
+	v.Set("sync-offline-activity", 100)
+	v.Set("api_urls./work/", customAPIURL+"|00000000-0000-4000-8000-000000000001")
+
+	// The default destination accepts the heartbeat, the custom one rejects it.
+	err = offlinesync.SyncOfflineActivity(t.Context(), v, f.Name())
+	require.Error(t, err)
+
+	assert.Equal(t, 1, defaultCalls)
+	assert.Equal(t, 1, customCalls)
+
+	// Only the copy for the failed destination is retried.
+	mu.Lock()
+	customRejectsAuth = false
+	mu.Unlock()
+
+	err = offlinesync.SyncOfflineActivity(t.Context(), v, f.Name())
+	require.NoError(t, err)
+
+	assert.Equal(t, 1, defaultCalls, "the accepting destination must receive a single POST")
+	assert.Equal(t, 2, customCalls)
+
+	count, err := offline.CountHeartbeats(t.Context(), f.Name())
+	require.NoError(t, err)
+	assert.Zero(t, count)
 }

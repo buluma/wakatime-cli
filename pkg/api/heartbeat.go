@@ -27,7 +27,10 @@ func (c *Client) SendHeartbeats(ctx context.Context, heartbeats []heartbeat.Hear
 
 	logger.Debugf("sending %d heartbeat(s) to api", len(heartbeats))
 
-	var results []heartbeat.Result
+	var (
+		results  []heartbeat.Result
+		firstErr error
+	)
 
 	grouped := groupByAPIURLAndKey(heartbeats)
 	keys := sortKeys(grouped)
@@ -47,7 +50,19 @@ func (c *Client) SendHeartbeats(ctx context.Context, heartbeats []heartbeat.Hear
 
 		res, err := c.sendHeartbeats(ctx, url, hh)
 		if err != nil {
-			return nil, err
+			// Report every heartbeat of this destination as failed and carry on,
+			// so destinations are delivered and retried independently.
+			logger.Debugf("failed sending %d heartbeat(s) to %s: %s", len(hh), url, err)
+
+			for _, h := range hh {
+				results = append(results, heartbeat.Result{Errors: []string{err.Error()}, Heartbeat: h})
+			}
+
+			if firstErr == nil {
+				firstErr = err
+			}
+
+			continue
 		}
 
 		for i := range res {
@@ -61,7 +76,7 @@ func (c *Client) SendHeartbeats(ctx context.Context, heartbeats []heartbeat.Hear
 		results = append(results, res...)
 	}
 
-	return results, nil
+	return results, firstErr
 }
 
 func (c *Client) sendHeartbeats(ctx context.Context, url string, hh []heartbeat.Heartbeat) ([]heartbeat.Result, error) {

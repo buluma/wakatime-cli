@@ -2,8 +2,6 @@ package offline
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -69,9 +68,9 @@ func WithQueue(filepath string) heartbeat.HandleOption {
 
 			results, err := next(ctx, hh)
 			if err != nil {
-				logger.Debugf("pushing %d heartbeat(s) to queue after error: %s", len(hh), err)
+				logger.Debugf("pushing undelivered heartbeat(s) to queue after error: %s", err)
 
-				requeueErr := pushHeartbeatsWithRetry(ctx, filepath, hh)
+				requeueErr := requeueAfterError(ctx, filepath, results, hh)
 				if requeueErr != nil {
 					return nil, fmt.Errorf(
 						"failed to push heartbeats to queue: %w",
@@ -191,7 +190,7 @@ func Sync(ctx context.Context, filepath string, syncLimit int) func(next heartbe
 
 			results, err := next(ctx, hh)
 			if err != nil {
-				requeueErr := pushHeartbeatsWithRetry(ctx, filepath, hh)
+				requeueErr := requeueAfterError(ctx, filepath, results, hh)
 				if requeueErr != nil {
 					logger.Warnf("failed to push heartbeats to queue after api error: %s", requeueErr)
 				}
@@ -215,6 +214,24 @@ func Sync(ctx context.Context, filepath string, syncLimit int) func(next heartbe
 	}
 }
 
+// requeueAfterError stores the heartbeats a failed send did not deliver. When
+// the sender reported results for some destinations, only the heartbeats and
+// destinations that did not accept them are stored.
+func requeueAfterError(
+	ctx context.Context,
+	filepath string,
+	results []heartbeat.Result,
+	hh []heartbeat.Heartbeat,
+) error {
+	if len(results) == 0 {
+		return pushHeartbeatsWithRetry(ctx, filepath, hh)
+	}
+
+	_, err := handleResults(ctx, filepath, results, hh)
+
+	return err
+}
+
 func handleResults(
 	ctx context.Context,
 	filepath string,
@@ -222,9 +239,8 @@ func handleResults(
 	hh []heartbeat.Heartbeat,
 ) (bool, error) {
 	var (
-		err               error
-		withInvalidStatus []heartbeat.Heartbeat
-		stopSending       bool
+		err         error
+		stopSending bool
 	)
 
 	logger := log.Extract(ctx)
@@ -233,9 +249,10 @@ func handleResults(
 		logger.Warnf("expected %d results from api but received %d", len(hh), len(results))
 	}
 
-	handled := make(map[string]int, len(results))
+	// outcomes maps a heartbeat ID to whether each destination it was sent to
+	// accepted it. One heartbeat can be sent to several destinations.
+	outcomes := make(map[string]map[string]bool, len(results))
 
-	// push heartbeats with invalid result status codes to queue
 	for n, result := range results {
 		h, ok := resultHeartbeat(result, hh, n)
 		if !ok {
@@ -244,9 +261,11 @@ func handleResults(
 			break
 		}
 
-		handled[h.ID()]++
+		accepted := true
 
-		if result.Status == http.StatusBadRequest {
+		switch {
+		case result.Status == http.StatusBadRequest:
+			// The API will not take it, so it is not retried.
 			serialized, jsonErr := json.Marshal(h)
 			if jsonErr != nil {
 				logger.Warnf(
@@ -257,36 +276,38 @@ func handleResults(
 			}
 
 			logger.Debugf("heartbeat result status bad request: %s", string(serialized))
-
-			continue
-		}
-
-		if result.Status < http.StatusOK || result.Status > 299 {
-			withInvalidStatus = append(withInvalidStatus, h)
+		case result.Status < http.StatusOK || result.Status > 299:
+			accepted = false
+			stopSending = true
 
 			logger.Debugf("heartbeat %d has invalid status code %d: %s", n, result.Status, strings.Join(result.Errors, ", "))
 		}
-	}
 
-	if len(withInvalidStatus) > 0 {
-		logger.Debugf("pushing %d heartbeat(s) with invalid result to queue", len(withInvalidStatus))
+		id := h.ID()
+		if outcomes[id] == nil {
+			outcomes[id] = make(map[string]bool)
+		}
 
-		stopSending = true
+		destination := heartbeat.DestinationDigest(h.APIURL, h.APIKey)
 
-		err = pushHeartbeatsWithRetry(ctx, filepath, withInvalidStatus)
-		if err != nil {
-			logger.Warnf("failed to push heartbeats with invalid status to queue: %s", err)
+		// a failure for a destination outweighs an acceptance by the same one
+		if previous, seen := outcomes[id][destination]; !seen || previous {
+			outcomes[id][destination] = accepted
 		}
 	}
 
-	// handle leftover heartbeats
-	leftovers := missingResultHeartbeats(hh, handled)
-	if len(leftovers) > 0 {
-		logger.Warnf("missing %d results from api.", len(leftovers))
+	requeue, missing := undeliveredHeartbeats(hh, outcomes)
 
-		err = pushHeartbeatsWithRetry(ctx, filepath, leftovers)
+	if missing > 0 {
+		logger.Warnf("missing %d results from api.", missing)
+	}
+
+	if len(requeue) > 0 {
+		logger.Debugf("pushing %d undelivered heartbeat(s) to queue", len(requeue))
+
+		err = pushHeartbeatsWithRetry(ctx, filepath, requeue)
 		if err != nil {
-			logger.Warnf("failed to push leftover heartbeats to queue: %s", err)
+			logger.Warnf("failed to push undelivered heartbeats to queue: %s", err)
 		}
 	}
 
@@ -305,20 +326,71 @@ func resultHeartbeat(result heartbeat.Result, hh []heartbeat.Heartbeat, n int) (
 	return hh[n], true
 }
 
-func missingResultHeartbeats(hh []heartbeat.Heartbeat, handled map[string]int) []heartbeat.Heartbeat {
-	var missing []heartbeat.Heartbeat
+// undeliveredHeartbeats returns the heartbeats that still have a destination
+// to reach, and how many had no result at all. A heartbeat carrying its
+// destination is undelivered unless that destination accepted it. A heartbeat
+// whose destinations are derived later is undelivered unless every destination
+// accepted it, and records the ones that did so a retry skips them.
+func undeliveredHeartbeats(
+	hh []heartbeat.Heartbeat,
+	outcomes map[string]map[string]bool,
+) ([]heartbeat.Heartbeat, int) {
+	var (
+		undelivered []heartbeat.Heartbeat
+		missing     int
+	)
 
 	for _, h := range hh {
-		id := h.ID()
-		if handled[id] > 0 {
-			handled[id]--
+		byDestination := outcomes[h.ID()]
+
+		if len(byDestination) == 0 {
+			missing++
+
+			undelivered = append(undelivered, h)
+
 			continue
 		}
 
-		missing = append(missing, h)
+		if h.APIURL != "" || h.APIKey != "" {
+			if byDestination[heartbeat.DestinationDigest(h.APIURL, h.APIKey)] {
+				continue
+			}
+		} else if allAccepted(byDestination) {
+			continue
+		}
+
+		if !h.APIDestinationPinned {
+			h.DeliveredDestinations = deliveredDestinations(h.DeliveredDestinations, byDestination)
+		}
+
+		undelivered = append(undelivered, h)
 	}
 
-	return missing
+	return undelivered, missing
+}
+
+func allAccepted(byDestination map[string]bool) bool {
+	for _, accepted := range byDestination {
+		if !accepted {
+			return false
+		}
+	}
+
+	return true
+}
+
+func deliveredDestinations(delivered []string, byDestination map[string]bool) []string {
+	merged := slices.Clone(delivered)
+
+	for destination, accepted := range byDestination {
+		if accepted && !slices.Contains(merged, destination) {
+			merged = append(merged, destination)
+		}
+	}
+
+	slices.Sort(merged)
+
+	return merged
 }
 
 func popHeartbeats(ctx context.Context, filepath string, limit int) (queued []heartbeat.Heartbeat, err error) {
@@ -806,10 +878,13 @@ type queuedHeartbeat struct {
 
 	QueuedAPIKey string `json:"wakatime_cli_queued_api_key,omitempty"`
 	QueuedAPIURL string `json:"wakatime_cli_queued_api_url,omitempty"`
+	// QueuedDelivered lists digests of destinations that accepted the
+	// heartbeat before it was queued again, so syncing skips them.
+	QueuedDelivered []string `json:"wakatime_cli_delivered_destinations,omitempty"`
 }
 
 func encodeQueuedHeartbeat(h heartbeat.Heartbeat) ([]byte, error) {
-	queued := queuedHeartbeat{Heartbeat: h}
+	queued := queuedHeartbeat{Heartbeat: h, QueuedDelivered: h.DeliveredDestinations}
 
 	if h.APIDestinationPinned {
 		queued.QueuedAPIKey = h.APIKey
@@ -827,6 +902,7 @@ func decodeQueuedHeartbeat(data []byte) (heartbeat.Heartbeat, error) {
 	}
 
 	h := queued.Heartbeat
+	h.DeliveredDestinations = queued.QueuedDelivered
 
 	if queued.QueuedAPIKey != "" {
 		h.APIKey = queued.QueuedAPIKey
@@ -845,7 +921,5 @@ func queuedDestinationSuffix(h heartbeat.Heartbeat) string {
 		return ""
 	}
 
-	sum := sha256.Sum256([]byte(h.APIURL + "|" + h.APIKey))
-
-	return "-" + hex.EncodeToString(sum[:8])
+	return "-" + heartbeat.DestinationDigest(h.APIURL, h.APIKey)
 }
