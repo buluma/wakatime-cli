@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/wakatime/wakatime-cli/pkg/file"
 	"github.com/wakatime/wakatime-cli/pkg/heartbeat"
@@ -96,16 +98,9 @@ func findProjectConfigFile(
 	}
 
 	// Isolate project settings so they do not leak into the next heartbeat.
-	projectV := vipertools.MustNew()
-	if err := projectV.MergeConfigMap(v.AllSettings()); err != nil {
-		return params.Params{}, false, fmt.Errorf("failed to copy configuration: %w", err)
-	}
-
-	v = projectV
-
-	// load project-level configuration file into viper instance
-	if err := ini.ReadInConfig(v, fp); err != nil {
-		return params.Params{}, false, fmt.Errorf("failed to load project-level configuration file: %s", err)
+	v, err := projectViper(v, fp)
+	if err != nil {
+		return params.Params{}, false, err
 	}
 
 	// load parameters from viper instance
@@ -129,4 +124,70 @@ func (noop) SendHeartbeats(_ context.Context, hh []heartbeat.Heartbeat) ([]heart
 	}
 
 	return results, nil
+}
+
+// projectViper layers a project-level configuration file over the command's
+// flags and global configuration. Params read the project file's keys before
+// flags, so for a setting the project file leaves alone only the value that
+// wins without it is kept: an explicit flag still beats ~/.wakatime.cfg.
+// Flags the user did not pass are left out, as they are when no project file
+// exists, so their defaults cannot hide config keys read after them.
+func projectViper(v *viper.Viper, fp string) (*viper.Viper, error) {
+	fileV := vipertools.MustNew()
+	if err := ini.ReadInConfig(fileV, fp); err != nil {
+		return nil, fmt.Errorf("failed to load project-level configuration file: %s", err)
+	}
+
+	shadowed := make(map[string]bool)
+
+	for _, group := range params.FlagReadOrderGroups() {
+		if slices.ContainsFunc(group, fileV.IsSet) {
+			continue
+		}
+
+		winner := slices.IndexFunc(group, v.IsSet)
+		for i, key := range group {
+			if winner != -1 && i != winner {
+				shadowed[key] = true
+			}
+		}
+	}
+
+	projectV := vipertools.MustNew()
+	settings := make(map[string]any)
+
+	for _, key := range v.AllKeys() {
+		if v.IsSet(key) && !shadowed[key] {
+			setNestedSetting(settings, key, v.Get(key))
+		}
+	}
+
+	if err := projectV.MergeConfigMap(settings); err != nil {
+		return nil, fmt.Errorf("failed to copy configuration: %w", err)
+	}
+
+	// load project-level configuration file into viper instance
+	if err := ini.ReadInConfig(projectV, fp); err != nil {
+		return nil, fmt.Errorf("failed to load project-level configuration file: %s", err)
+	}
+
+	return projectV, nil
+}
+
+// setNestedSetting stores a dotted viper key such as settings.api_key in the
+// nested map form that MergeConfigMap expects.
+func setNestedSetting(settings map[string]any, key string, value any) {
+	path := strings.Split(key, ".")
+
+	for _, part := range path[:len(path)-1] {
+		next, ok := settings[part].(map[string]any)
+		if !ok {
+			next = make(map[string]any)
+			settings[part] = next
+		}
+
+		settings = next
+	}
+
+	settings[path[len(path)-1]] = value
 }

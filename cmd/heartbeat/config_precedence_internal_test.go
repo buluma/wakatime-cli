@@ -134,27 +134,18 @@ func TestConfigPrecedence_APIKeyAndSanitize(t *testing.T) {
 			ProjectCfg: "[settings]\nhide_file_names = true\n",
 			WantKey:    precedenceFlagKey,
 			WantHidden: true,
-			Bug: "handler.findProjectConfigFile copies v.AllSettings() (flags and global config) into one " +
-				"config layer, then params reads settings.api_key before --key under " +
-				"FlagReadOrderProjectConfigPrecedence, so any .wakatime file flips flag-vs-global " +
-				"precedence; currently the global key is used",
 		},
 		"flag hide-file-names beats global with unrelated project file": {
 			Args:       []string{"--key", precedenceFlagKey, "--hide-file-names", "false"},
 			GlobalCfg:  "[settings]\nhide_file_names = true\n",
 			ProjectCfg: "[projectmap]\nfoo = bar\n",
 			WantKey:    precedenceFlagKey,
-			Bug: "same flattening as above: with any .wakatime file the global settings.hide_file_names " +
-				"beats --hide-file-names, so the entity is currently hidden",
 		},
 		"legacy apikey alias survives unrelated project file": {
 			GlobalCfg:  "[settings]\napikey = " + precedenceGlobalKey + "\n",
 			ProjectCfg: "[settings]\nhide_file_names = true\n",
 			WantKey:    precedenceGlobalKey,
 			WantHidden: true,
-			Bug: "v.AllSettings() copies the unset --key flag default (\"\") into the project viper, where " +
-				"IsSet(\"key\") is then true; FirstNonEmptyString returns \"\" before reaching " +
-				"settings.apikey, so the whole batch currently fails with api.ErrAuth",
 		},
 		"invalid project api key fails the send batch": {
 			Args:        []string{"--key", precedenceFlagKey},
@@ -424,6 +415,62 @@ func TestConfigPrecedence_InvalidAPIConfig_SendFailsOfflineSaves(t *testing.T) {
 
 // newPrecedenceViper mirrors how cmd/root.go binds cobra flags to viper, so that unset flags
 // keep viper's "flag default" semantics (IsSet false) instead of the override layer used by v.Set.
+// A project file's settings.offline uses the same meaning as the global one:
+// true keeps offline saving enabled. Unset flag defaults must not count as set.
+func TestConfigPrecedence_ProjectOfflineSetting(t *testing.T) {
+	tests := map[string]struct {
+		ProjectCfg  string
+		Args        []string
+		WantDisable bool
+	}{
+		"project offline true keeps offline enabled": {
+			ProjectCfg: "[settings]\noffline = true\n",
+		},
+		"project offline false disables offline": {
+			ProjectCfg:  "[settings]\noffline = false\n",
+			WantDisable: true,
+		},
+		"disable-offline flag still applies with unrelated project file": {
+			ProjectCfg:  "[settings]\nhide_file_names = true\n",
+			Args:        []string{"--disable-offline"},
+			WantDisable: true,
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("WAKATIME_API_KEY", "")
+
+			entity := writePrecedenceProject(t, t.TempDir(), "project", test.ProjectCfg)
+			v := newPrecedenceViper(t, append(test.Args, "--key", precedenceFlagKey, "--entity", entity)...)
+
+			params, err := loadParams(t.Context(), v, paramspkg.FlagReadOrderFlagPrecedence)
+			require.NoError(t, err)
+
+			var projectParams paramspkg.Params
+
+			handle := handler.New(v, handler.Config{
+				Params: params,
+				ParamsLoader: func(
+					ctx context.Context, pv *viper.Viper, order paramspkg.FlagReadOrder,
+				) (paramspkg.Params, error) {
+					p, err := loadParams(ctx, pv, order)
+					projectParams = p
+
+					return p, err
+				},
+			})(func(_ context.Context, _ []heartbeatpkg.Heartbeat) ([]heartbeatpkg.Result, error) {
+				return nil, nil
+			})
+
+			_, err = handle(t.Context(), []heartbeatpkg.Heartbeat{precedenceFileHeartbeat(entity)})
+			require.NoError(t, err)
+
+			assert.Equal(t, test.WantDisable, projectParams.Offline.Disabled)
+		})
+	}
+}
+
 func newPrecedenceViper(t *testing.T, args ...string) *viper.Viper {
 	t.Helper()
 
