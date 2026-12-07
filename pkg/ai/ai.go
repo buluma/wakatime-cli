@@ -320,7 +320,7 @@ func WithAISync(config Config) heartbeat.HandleOption {
 func commitAfterDelivery(next heartbeat.Handle, commit func()) heartbeat.Handle {
 	return func(ctx context.Context, hh []heartbeat.Heartbeat) ([]heartbeat.Result, error) {
 		results, err := next(ctx, hh)
-		if err != nil && !offline.IsQueued(err) {
+		if !acceptedOrQueued(err) {
 			log.Extract(ctx).Debugf("keeping ai checkpoints so undelivered ai activity is parsed again: %s", err)
 
 			return results, err
@@ -330,6 +330,31 @@ func commitAfterDelivery(next heartbeat.Handle, commit func()) heartbeat.Handle 
 
 		return results, err
 	}
+}
+
+// acceptedOrQueued reports whether every heartbeat was delivered, stored in the
+// offline queue or skipped on purpose (heartbeat.ErrSkipped). Skipped
+// heartbeats are dropped, so parsing them again would only resend the others.
+func acceptedOrQueued(err error) bool {
+	if err == nil {
+		return true
+	}
+
+	if heartbeat.IsSkipped(err) {
+		return true
+	}
+
+	if joined, ok := err.(interface{ Unwrap() []error }); ok { //nolint:errorlint // inspect each joined error
+		for _, e := range joined.Unwrap() {
+			if !acceptedOrQueued(e) {
+				return false
+			}
+		}
+
+		return true
+	}
+
+	return offline.IsQueued(err)
 }
 
 // parseAIHeartbeats parses AI activity after the given time. The returned

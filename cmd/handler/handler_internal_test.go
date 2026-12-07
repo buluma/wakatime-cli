@@ -152,7 +152,7 @@ func TestFindProjectConfigFile_ParamsLoader_Err(t *testing.T) {
 			return paramspkg.Params{}, errors.New("fail")
 		},
 	)
-	require.EqualError(t, err, "failed to load project-level parameters: fail")
+	require.EqualError(t, err, "failed to load project-level parameters from "+tmpProjectFile.Name()+": fail")
 
 	assert.False(t, ok)
 	assert.Equal(t, paramspkg.Params{}, params)

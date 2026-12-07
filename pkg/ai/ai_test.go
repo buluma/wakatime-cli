@@ -3,6 +3,7 @@ package ai_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -65,18 +66,26 @@ func TestWithAISyncDoesNotUpdateLastParsedAtBeforeParsing(t *testing.T) {
 }
 
 func TestWithAISyncCommitsLastParsedAtAfterDelivery(t *testing.T) {
-	for name, deliveryErr := range map[string]error{
-		"delivered": nil,
-		"queued":    offline.ErrQueued{Err: assert.AnError},
-		"failed":    assert.AnError,
+	skipped := heartbeat.ErrSkipped{Count: 1, Err: assert.AnError}
+
+	for name, test := range map[string]struct {
+		Err    error
+		Commit bool
+	}{
+		"delivered":          {Commit: true},
+		"queued":             {Err: offline.ErrQueued{Err: assert.AnError}, Commit: true},
+		"failed":             {Err: assert.AnError},
+		"skipped":            {Err: skipped, Commit: true},
+		"queued and skipped": {Err: errors.Join(offline.ErrQueued{Err: assert.AnError}, skipped), Commit: true},
+		"failed and skipped": {Err: errors.Join(assert.AnError, skipped)},
 	} {
 		t.Run(name, func(t *testing.T) {
-			testWithAISyncCommitsLastParsedAtAfterDelivery(t, deliveryErr)
+			testWithAISyncCommitsLastParsedAtAfterDelivery(t, test.Err, test.Commit)
 		})
 	}
 }
 
-func testWithAISyncCommitsLastParsedAtAfterDelivery(t *testing.T, deliveryErr error) {
+func testWithAISyncCommitsLastParsedAtAfterDelivery(t *testing.T, deliveryErr error, wantCommit bool) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
@@ -158,8 +167,8 @@ func testWithAISyncCommitsLastParsedAtAfterDelivery(t *testing.T, deliveryErr er
 	require.NoError(t, err)
 	require.NoError(t, writer.File.Reload())
 
-	// Activity that was neither accepted nor queued is parsed again next time.
-	if deliveryErr != nil && !offline.IsQueued(deliveryErr) {
+	// Activity that was neither accepted, queued nor skipped is parsed again next time.
+	if !wantCommit {
 		assert.False(t, writer.File.Section("internal").HasKey("ai_logs_last_parsed_at"))
 
 		return

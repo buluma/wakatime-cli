@@ -76,6 +76,12 @@ func saveHeartbeats(
 	})(sender)
 
 	if _, err := handle(ctx, heartbeats); err != nil {
+		// The heartbeats that were not skipped are queued; callers must not
+		// treat this as a failed save and send them again.
+		if heartbeat.IsSkipped(err) {
+			return err
+		}
+
 		return fmt.Errorf("failed to save heartbeats to offline queue: %w", err)
 	}
 

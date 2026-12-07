@@ -267,8 +267,8 @@ func sendPreparedHeartbeats(
 		Timeout:    params.Offline.RateLimit,
 	}) {
 		err := offlinecmd.SaveHeartbeatsWithParams(ctx, v, queueFilepath, heartbeats, params)
-		if err == nil {
-			return nil
+		if err == nil || heartbeat.IsSkipped(err) {
+			return err
 		}
 
 		logger.Errorf("failed to save rate limited heartbeats: %s", err)
@@ -317,7 +317,7 @@ func sendPreparedHeartbeats(
 			extraErr = <-chOfflineSave
 		}
 
-		if saveErr == nil && extraErr == nil {
+		if savedOrSkipped(saveErr) && savedOrSkipped(extraErr) {
 			return offline.ErrQueued{Err: err}
 		}
 
@@ -344,6 +344,17 @@ func sendPreparedHeartbeats(
 	var extraErr error
 	if savedOffline {
 		extraErr = <-chOfflineSave
+	}
+
+	// Extra heartbeats skipped for a broken project file were otherwise queued.
+	if heartbeat.IsSkipped(extraErr) {
+		if err == nil {
+			err = extraErr
+		} else {
+			err = errors.Join(err, extraErr)
+		}
+
+		extraErr = nil
 	}
 
 	// With offline storage disabled extra heartbeats are dropped as before;
@@ -374,6 +385,12 @@ func sendPreparedHeartbeats(
 	}
 
 	return nil
+}
+
+// savedOrSkipped reports whether an offline save stored every heartbeat it
+// did not skip on purpose.
+func savedOrSkipped(err error) bool {
+	return err == nil || heartbeat.IsSkipped(err)
 }
 
 func setLogFields(ctx context.Context, params params.Params) {

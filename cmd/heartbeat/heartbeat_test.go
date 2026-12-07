@@ -17,6 +17,7 @@ import (
 
 	cmdheartbeat "github.com/wakatime/wakatime-cli/cmd/heartbeat"
 	"github.com/wakatime/wakatime-cli/pkg/api"
+	"github.com/wakatime/wakatime-cli/pkg/exitcode"
 	"github.com/wakatime/wakatime-cli/pkg/file"
 	"github.com/wakatime/wakatime-cli/pkg/heartbeat"
 	"github.com/wakatime/wakatime-cli/pkg/ini"
@@ -209,6 +210,105 @@ func TestRunSuccess(t *testing.T) {
 	assert.Equal(t, 1, numCalls)
 }
 
+func TestRun_BrokenProjectConfigSkipsOnlyAffectedHeartbeats(t *testing.T) {
+	resetSingleton(t)
+
+	testServerURL, router, tearDown := setupTestServer()
+	defer tearDown()
+
+	var sent []string
+
+	router.HandleFunc("/users/current/heartbeats.bulk", func(w http.ResponseWriter, req *http.Request) {
+		var entities []struct {
+			Entity string `json:"entity"`
+		}
+
+		body, err := io.ReadAll(req.Body)
+		require.NoError(t, err)
+		require.NoError(t, json.Unmarshal(body, &entities))
+
+		for _, e := range entities {
+			sent = append(sent, e.Entity)
+		}
+
+		w.WriteHeader(http.StatusCreated)
+
+		f, err := os.Open("testdata/api_heartbeats_response.json")
+		require.NoError(t, err)
+
+		defer f.Close()
+
+		_, err = io.Copy(w, f)
+		require.NoError(t, err)
+	})
+
+	brokenDir := t.TempDir()
+	brokenEntity := filepath.Join(brokenDir, "main.go")
+
+	require.NoError(t, os.WriteFile(brokenEntity, nil, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(brokenDir, ".wakatime"), []byte("[settings]\napi_key = invalid\n"), 0o600))
+
+	extra, err := json.Marshal([]map[string]any{{"entity": brokenEntity, "entity_type": "file", "time": 1585598060}})
+	require.NoError(t, err)
+
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+
+	defer func() {
+		r.Close()
+		w.Close()
+	}()
+
+	origStdin := os.Stdin
+
+	defer func() { os.Stdin = origStdin }()
+
+	os.Stdin = r
+
+	go func() {
+		_, err := w.Write(extra)
+		assert.NoError(t, err)
+
+		w.Close()
+	}()
+
+	tmpFile, err := os.CreateTemp(t.TempDir(), "wakatime-config")
+	require.NoError(t, err)
+	require.NoError(t, tmpFile.Close())
+
+	offlineQueueFile := filepath.Join(t.TempDir(), "offline.bdb")
+
+	v := viper.New()
+	v.SetDefault("sync-offline-activity", 0)
+	v.Set("api-url", testServerURL)
+	v.Set("config", tmpFile.Name())
+	v.Set("entity", "testdata/main.go")
+	v.Set("entity-type", "file")
+	v.Set("extra-heartbeats", true)
+	v.Set("key", "00000000-0000-4000-8000-000000000000")
+	v.Set("offline-queue-file", offlineQueueFile)
+	v.Set("plugin", "plugin/0.0.1")
+	v.Set("time", 1585598059.1)
+	v.Set("timeout", 5)
+
+	code, err := cmdheartbeat.Run(t.Context(), v)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), filepath.Join(brokenDir, ".wakatime"))
+	assert.Equal(t, exitcode.ErrConfigFileParse, code)
+
+	require.Len(t, sent, 1)
+	assert.True(t, strings.HasSuffix(sent[0], "testdata/main.go"))
+	assert.NotEqual(t, brokenEntity, sent[0])
+
+	// The delivered heartbeat must not be queued again as if the whole batch failed.
+	if _, statErr := os.Stat(offlineQueueFile); statErr == nil {
+		count, err := offline.CountHeartbeats(t.Context(), offlineQueueFile)
+		require.NoError(t, err)
+		assert.Zero(t, count)
+	}
+}
+
 func TestSendHeartbeats_RateLimited(t *testing.T) {
 	resetSingleton(t)
 
@@ -271,6 +371,69 @@ func TestSendHeartbeats_RateLimited(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Zero(t, numCalls)
+}
+
+func TestSendHeartbeats_RateLimitedBrokenProjectConfig(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a file the current user cannot read")
+	}
+
+	resetSingleton(t)
+
+	testServerURL, router, tearDown := setupTestServer()
+	defer tearDown()
+
+	var numCalls int
+
+	router.HandleFunc("/users/current/heartbeats.bulk", func(w http.ResponseWriter, _ *http.Request) {
+		numCalls++
+
+		w.WriteHeader(http.StatusCreated)
+	})
+
+	brokenDir := t.TempDir()
+	brokenEntity := filepath.Join(brokenDir, "main.go")
+
+	// An unreadable project file breaks the tolerant offline loader too.
+	require.NoError(t, os.WriteFile(brokenEntity, nil, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(brokenDir, ".wakatime"), []byte("[settings]\n"), 0o000))
+
+	tmpFileInternal := filepath.Join(t.TempDir(), "wakatime-internal.cfg")
+	offlineQueueFile := filepath.Join(t.TempDir(), "offline.bdb")
+
+	v := viper.New()
+	v.SetDefault("sync-offline-activity", 0)
+	v.Set("api-url", testServerURL)
+	v.Set("entity", "testdata/main.go")
+	v.Set("entity-type", "file")
+	v.Set("key", "00000000-0000-4000-8000-000000000000")
+	v.Set("plugin", "plugin/0.0.1")
+	v.Set("time", 1585598059.1)
+	v.Set("timeout", 5)
+	v.Set("heartbeat-rate-limit-seconds", 500)
+	v.Set("internal-config", tmpFileInternal)
+	v.Set("internal.heartbeats_last_sent_at", time.Now().Add(-time.Minute).Format(time.RFC3339))
+
+	params, heartbeats, err := testLoadParamsAndHeartbeats(t.Context(), v)
+	require.NoError(t, err)
+	require.Len(t, heartbeats, 1)
+
+	broken := heartbeats[0]
+	broken.Entity = brokenEntity
+	broken.Time++
+
+	err = cmdheartbeat.SendHeartbeats(t.Context(), v, params, offlineQueueFile, append(heartbeats, broken))
+
+	var skipped heartbeat.ErrSkipped
+	require.ErrorAs(t, err, &skipped)
+	assert.Equal(t, 1, skipped.Count)
+
+	// The healthy heartbeat is queued once and not also sent right away.
+	assert.Zero(t, numCalls)
+
+	count, err := offline.CountHeartbeats(t.Context(), offlineQueueFile)
+	require.NoError(t, err)
+	assert.Equal(t, 1, count)
 }
 
 func TestSendHeartbeats_RateLimitedQueueWriteFailure(t *testing.T) {
