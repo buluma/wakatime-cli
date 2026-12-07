@@ -418,6 +418,31 @@ func TestProviderUpdatesCopilotOTel(t *testing.T) {
 	assert.Empty(t, again)
 }
 
+func TestProviderUpdatesCopilotSQLiteWithoutUsageTable(t *testing.T) {
+	home := updateTestHome(t)
+	// Older Copilot CLI releases left a session store without usage events.
+	db := updateDB(t, filepath.Join(home, ".copilot", "session-store.db"))
+	updateSQL(t, db, `CREATE TABLE sessions(id TEXT,cwd TEXT,created_at TEXT);
+ CREATE TABLE turns(id TEXT,session_id TEXT);
+ CREATE TABLE checkpoints(id TEXT,session_id TEXT);`)
+
+	timed := []copilotTimedHeartbeat{{heartbeat: heartbeat.Heartbeat{AISession: "one", AIInputTokens: 10}}}
+	got, err := (Copilot{}).reconcileSQLiteUsage(context.Background(), timed)
+	require.NoError(t, err)
+	assert.Equal(t, timed, got)
+}
+
+func TestProviderUpdatesCopilotOTelWithoutSpansTable(t *testing.T) {
+	home := updateTestHome(t)
+	path := filepath.Join(home, "agent-traces.db")
+	db := updateDB(t, path)
+	updateSQL(t, db, `CREATE TABLE span_attributes(span_id TEXT,key TEXT,value TEXT);`)
+
+	got, err := (Copilot{}).parseOTelDB(context.Background(), path, nil, make(map[string]bool))
+	require.NoError(t, err)
+	assert.Empty(t, got)
+}
+
 func TestProviderUpdatesPiMissingTimestamp(t *testing.T) {
 	home := updateTestHome(t)
 	path := filepath.Join(home, "pi.jsonl")

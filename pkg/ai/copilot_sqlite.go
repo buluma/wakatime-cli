@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -37,6 +38,18 @@ func (g Copilot) reconcileSQLiteUsage(ctx context.Context, timed []copilotTimedH
 		return timed, err
 	}
 	defer db.Close() // nolint:errcheck
+
+	tables, err := genericAISQLiteTables(ctx, db)
+	if err != nil {
+		return timed, err
+	}
+
+	// Older Copilot CLI releases leave a session store without usage events;
+	// like a missing file, that means there is no usage to reconcile.
+	if !slices.Contains(tables, "assistant_usage_events") {
+		return timed, nil
+	}
+
 	// Optional columns differ by CLI release; inspect once, never require billing metadata.
 	columns, err := aiSQLiteColumns(ctx, db, "assistant_usage_events")
 	if err != nil {
@@ -219,6 +232,11 @@ func (g Copilot) parseOTelDB(ctx context.Context, path string, existing []copilo
 		if err != nil {
 			return nil, err
 		}
+	}
+
+	// A trace database without spans has no activity to read.
+	if !slices.Contains(tables, "spans") {
+		return nil, nil
 	}
 
 	rows, err := db.QueryContext(ctx, `SELECT * FROM spans WHERE start_time_ms >= ? ORDER BY start_time_ms`,
