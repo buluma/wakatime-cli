@@ -50,13 +50,15 @@ func (l Perl6) Lexer() chroma.Lexer {
 			hasPerlDecl bool
 		)
 
+		// Code inside block comments must not drive detection.
+		text = perl6StripBlockComments(text)
+
 		// Check for my/our/has declarations.
 		if perl6AnalyserDecl.MatchString(text) {
 			result = 0.8
 			hasPerlDecl = true
 		}
 
-		// XXX handle block comments.
 		lines := perl6StripPod(text)
 
 		for _, line := range lines {
@@ -95,6 +97,105 @@ func (l Perl6) Lexer() chroma.Lexer {
 	})
 
 	return lexer
+}
+
+// perl6StripBlockComments removes embedded comments (#`( ... )) and
+// declarator blocks (#|( ... ), #=( ... )). The opening bracket may be
+// repeated (#`{{ ... }}), and the same bracket sequence nests inside. Line
+// breaks inside a comment are kept so the remaining lines stay in place.
+func perl6StripBlockComments(text string) string {
+	var (
+		b  strings.Builder
+		rs = []rune(text)
+	)
+
+	for i := 0; i < len(rs); {
+		end, ok := perl6BlockCommentEnd(rs, i)
+		if !ok {
+			b.WriteRune(rs[i])
+			i++
+
+			continue
+		}
+
+		for _, r := range rs[i:end] {
+			if r == '\n' {
+				b.WriteRune(r)
+			}
+		}
+
+		i = end
+	}
+
+	return b.String()
+}
+
+// perl6BlockCommentEnd returns the index after the block comment starting at
+// rs[i], if one starts there. An unclosed comment runs to the end of the text.
+func perl6BlockCommentEnd(rs []rune, i int) (int, bool) {
+	if i+2 >= len(rs) || rs[i] != '#' || !strings.ContainsRune("`|=", rs[i+1]) {
+		return 0, false
+	}
+
+	open := rs[i+2]
+
+	closing, ok := perl6ClosingBracket(open)
+	if !ok {
+		return 0, false
+	}
+
+	n := bracketRun(rs, i+2, open)
+	depth := 1
+
+	// Walk whole runs of the same bracket so the scan stays linear: a run of k
+	// brackets holds k/n complete n-bracket sequences.
+	for j := i + 2 + n; j < len(rs); {
+		switch rs[j] {
+		case open:
+			k := bracketRun(rs, j, open)
+			depth += k / n
+			j += k
+		case closing:
+			k := bracketRun(rs, j, closing)
+			if steps := k / n; steps >= depth {
+				return j + depth*n, true
+			}
+
+			depth -= k / n
+			j += k
+		default:
+			j++
+		}
+	}
+
+	return len(rs), true
+}
+
+// bracketRun returns how many times r repeats from rs[i].
+func bracketRun(rs []rune, i int, r rune) int {
+	k := 0
+	for i+k < len(rs) && rs[i+k] == r {
+		k++
+	}
+
+	return k
+}
+
+func perl6ClosingBracket(open rune) (rune, bool) {
+	switch open {
+	case '(':
+		return ')', true
+	case '[':
+		return ']', true
+	case '{':
+		return '}', true
+	case '<':
+		return '>', true
+	case '«':
+		return '»', true
+	default:
+		return 0, false
+	}
 }
 
 func perl6StripPod(text string) []string {

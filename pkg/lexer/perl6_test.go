@@ -2,7 +2,9 @@ package lexer_test
 
 import (
 	"os"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/wakatime/wakatime-cli/pkg/lexer"
 
@@ -38,6 +40,26 @@ func TestPerl6_AnalyseText(t *testing.T) {
 			Filepath: "testdata/perl6_pod.pl6",
 			Expected: 0.4,
 		},
+		"block comment": {
+			Filepath: "testdata/perl6_block_comment.pl6",
+			Expected: 0,
+		},
+		"nested block comment": {
+			Filepath: "testdata/perl6_block_comment_nested.pl6",
+			Expected: 0,
+		},
+		"doubled bracket block comment": {
+			Filepath: "testdata/perl6_block_comment_doubled.pl6",
+			Expected: 0,
+		},
+		"declarator block": {
+			Filepath: "testdata/perl6_declarator_block.pl6",
+			Expected: 0,
+		},
+		"code after block comment": {
+			Filepath: "testdata/perl6_code_after_block_comment.pl6",
+			Expected: 1.0,
+		},
 	}
 
 	for name, test := range tests {
@@ -50,4 +72,19 @@ func TestPerl6_AnalyseText(t *testing.T) {
 			assert.Equal(t, test.Expected, l.AnalyseText(string(data)))
 		})
 	}
+}
+
+// A long opening bracket run followed by near-miss runs must not make the
+// block comment scan quadratic.
+func TestPerl6_AnalyseText_LongBracketRunIsLinear(t *testing.T) {
+	const n = 5000
+
+	text := "#`" + strings.Repeat("(", n) + strings.Repeat(strings.Repeat("(", n-1)+"x", 40)
+
+	l := lexer.Perl6{}.Lexer()
+
+	start := time.Now()
+
+	assert.Equal(t, float32(0), l.AnalyseText(text))
+	assert.Less(t, time.Since(start), time.Second)
 }
