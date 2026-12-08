@@ -933,6 +933,16 @@ func LoadAIParams(ctx context.Context, v *viper.Viper, _ FlagReadOrder) (AIParam
 	}, nil
 }
 
+// APIKeyKeys returns the flag and config keys an API key is read from.
+func APIKeyKeys() []string {
+	return slices.Clone(apiKeyOrder[FlagReadOrderFlagPrecedence])
+}
+
+// APIURLKeys returns the flag and config keys an API URL is read from.
+func APIURLKeys() []string {
+	return slices.Clone(apiURLOrder[FlagReadOrderFlagPrecedence])
+}
+
 // FlagReadOrderGroups returns the keys of every parameter whose precedence
 // depends on FlagReadOrder, each group in flag precedence order. The first key
 // set in a group is the value used without a project-level configuration file.

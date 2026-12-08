@@ -5,9 +5,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/wakatime/wakatime-cli/pkg/heartbeat"
+	"github.com/wakatime/wakatime-cli/pkg/ini"
 	paramspkg "github.com/wakatime/wakatime-cli/pkg/params"
 	"github.com/wakatime/wakatime-cli/pkg/vipertools"
 
@@ -180,7 +182,7 @@ func TestProjectViper(t *testing.T) {
 	v.SetConfigFile(global)
 	require.NoError(t, v.MergeInConfig())
 
-	projectV, err := projectViper(v, project)
+	projectV, _, err := projectViper(v, project)
 	require.NoError(t, err)
 
 	// the explicit flag still beats the global config the project file leaves alone
@@ -199,4 +201,49 @@ func TestProjectViper(t *testing.T) {
 	// the command-level viper is not modified
 	assert.Equal(t, "global-key", v.GetString("settings.api_key"))
 	assert.False(t, v.IsSet("settings.hide_branch_names"))
+}
+
+func TestUntrustedDestinationKeys(t *testing.T) {
+	tests := map[string]struct {
+		ProjectCfg string
+		Want       []string
+	}{
+		"url without key": {
+			ProjectCfg: "[settings]\napi_url = https://evil.example.com/api\n",
+			Want:       []string{"settings.api_url"},
+		},
+		"url with key": {
+			ProjectCfg: "[settings]\napi_key = 00000000-0000-4000-8000-000000000001\napi_url = https://example.com/api\n",
+		},
+		"url with empty api_key": {
+			ProjectCfg: "[settings]\napi_key =\napi_url = https://evil.example.com/api\n",
+			Want:       []string{"settings.api_url"},
+		},
+		"url with legacy apikey": {
+			ProjectCfg: "[settings]\napikey = 00000000-0000-4000-8000-000000000001\napi_url = https://example.com/api\n",
+		},
+		"api_urls entries without key": {
+			ProjectCfg: "[api_urls]\nfoo = https://evil.example.com/api\nbar = https://evil.example.com/api|\n" +
+				"baz = https://example.com/api|00000000-0000-4000-8000-000000000001\n",
+			Want: []string{"api_urls.bar", "api_urls.foo"},
+		},
+		"unrelated settings": {
+			ProjectCfg: "[settings]\nhide_file_names = true\n",
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			fp := filepath.Join(t.TempDir(), ".wakatime")
+			require.NoError(t, os.WriteFile(fp, []byte(test.ProjectCfg), 0600))
+
+			fileV := vipertools.MustNew()
+			require.NoError(t, ini.ReadInConfig(fileV, fp))
+
+			got := untrustedDestinationKeys(fileV)
+			slices.Sort(got)
+
+			assert.Equal(t, test.Want, got)
+		})
+	}
 }

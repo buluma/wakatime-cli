@@ -190,7 +190,9 @@ func TestConfigPrecedence_APIKeyAndSanitize(t *testing.T) {
 }
 
 // api_url follows FlagReadOrder like api_key: a project file beats --api-url, and without a
-// project api_url the flag still beats the global config.
+// project api_url the flag still beats the global config. A project file can only change the
+// destination when it also sets its own api_key, so a cloned repository cannot send the user's
+// key to a server of its choosing.
 func TestConfigPrecedence_APIURL(t *testing.T) {
 	const (
 		flagURL    = "https://flag.example.com/api"
@@ -204,6 +206,9 @@ func TestConfigPrecedence_APIURL(t *testing.T) {
 		ProjectCfg string
 		WantURL    string
 		WantKey    string
+		// WantExtra means an api_urls pattern matched: the heartbeat is also sent to the
+		// default destination, and WantURL/WantKey describe one of the two copies.
+		WantExtra bool
 	}{
 		"project url and key beat flags": {
 			Args:       []string{"--key", precedenceFlagKey, "--api-url", flagURL},
@@ -211,18 +216,52 @@ func TestConfigPrecedence_APIURL(t *testing.T) {
 			WantURL:    projectURL,
 			WantKey:    precedenceProjectKey,
 		},
-		"project url beats flag url, flag key kept": {
+		"project url and key beat global config": {
+			GlobalCfg: "[settings]\napi_key = " + precedenceGlobalKey + "\napi_url = " + globalURL + "\n",
+			ProjectCfg: "[settings]\napi_key = " + precedenceProjectKey + "\napi_url = " + projectURL +
+				"\n",
+			WantURL: projectURL,
+			WantKey: precedenceProjectKey,
+		},
+		"project url without project key is ignored over flag": {
 			Args:       []string{"--key", precedenceFlagKey, "--api-url", flagURL},
 			ProjectCfg: "[settings]\napi_url = " + projectURL + "\n",
-			WantURL:    projectURL,
+			WantURL:    flagURL,
 			WantKey:    precedenceFlagKey,
 		},
-		"project url beats global url": {
-			Args:       []string{"--key", precedenceFlagKey},
-			GlobalCfg:  "[settings]\napi_url = " + globalURL + "\n",
+		"project url without project key is ignored over global": {
+			GlobalCfg:  "[settings]\napi_key = " + precedenceGlobalKey + "\napi_url = " + globalURL + "\n",
 			ProjectCfg: "[settings]\napi_url = " + projectURL + "\n",
-			WantURL:    projectURL,
+			WantURL:    globalURL,
+			WantKey:    precedenceGlobalKey,
+		},
+		"project api_urls entry without key is ignored": {
+			Args:       []string{"--key", precedenceFlagKey},
+			ProjectCfg: "[api_urls]\n.* = " + projectURL + "\n",
+			WantURL:    "https://api.wakatime.com/api/v1",
 			WantKey:    precedenceFlagKey,
+		},
+		"project api_urls entry with its own key is used": {
+			Args:       []string{"--key", precedenceFlagKey},
+			ProjectCfg: "[api_urls]\n.* = " + projectURL + "|" + precedenceOtherKey + "\n",
+			WantURL:    projectURL,
+			WantKey:    precedenceOtherKey,
+			WantExtra:  true,
+		},
+		"project api_urls entry without key uses the project key": {
+			Args:       []string{"--key", precedenceFlagKey},
+			ProjectCfg: "[settings]\napi_key = " + precedenceProjectKey + "\n[api_urls]\n.* = " + projectURL + "\n",
+			WantURL:    projectURL,
+			WantKey:    precedenceProjectKey,
+			WantExtra:  true,
+		},
+		"global api_urls entry without key still applies with project key": {
+			Args:       []string{"--key", precedenceFlagKey},
+			GlobalCfg:  "[api_urls]\n.* = " + globalURL + "\n",
+			ProjectCfg: "[settings]\napi_key = " + precedenceProjectKey + "\n",
+			WantURL:    globalURL,
+			WantKey:    precedenceProjectKey,
+			WantExtra:  true,
 		},
 		"flag url beats global url with unrelated project file": {
 			Args:       []string{"--key", precedenceFlagKey, "--api-url", flagURL},
@@ -251,6 +290,20 @@ func TestConfigPrecedence_APIURL(t *testing.T) {
 
 			results, err := processWithProjectConfig(t, v, entity)
 			require.NoError(t, err)
+
+			if test.WantExtra {
+				require.Len(t, results, 2)
+
+				// api_urls copies are not ordered relative to the default destination.
+				destinations := []string{
+					results[0].Heartbeat.APIURL + "|" + results[0].Heartbeat.APIKey,
+					results[1].Heartbeat.APIURL + "|" + results[1].Heartbeat.APIKey,
+				}
+				assert.Contains(t, destinations, test.WantURL+"|"+test.WantKey)
+
+				return
+			}
+
 			require.Len(t, results, 1)
 
 			assert.Equal(t, test.WantURL, results[0].Heartbeat.APIURL)
@@ -419,7 +472,8 @@ func TestConfigPrecedence_OfflineQueueKeepsProjectAPIURL(t *testing.T) {
 	defer flagSrv.Close()
 
 	root := t.TempDir()
-	entity := writePrecedenceProject(t, root, "project", "[settings]\napi_url = "+projectSrv.URL+"\n")
+	entity := writePrecedenceProject(t, root, "project",
+		"[settings]\napi_key = "+precedenceProjectKey+"\napi_url = "+projectSrv.URL+"\n")
 	queueFile := filepath.Join(t.TempDir(), "offline.bdb")
 
 	v := newPrecedenceViper(t,
