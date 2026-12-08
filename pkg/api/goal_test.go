@@ -53,16 +53,15 @@ func TestClient_GoalWithTimeout(t *testing.T) {
 	u, router, tearDown := setupTestServer()
 	defer tearDown()
 
+	// Release the blocked handler before tearDown, which waits for in-flight requests. Under load the
+	// client can time out before the server dispatches the request at all, so the test must not
+	// require the handler to have run.
 	block := make(chan struct{})
-
-	called := make(chan struct{})
-	defer close(called)
+	defer close(block)
 
 	router.HandleFunc(
 		"/users/current/goals/00000000-0000-4000-8000-000000000000", func(_ http.ResponseWriter, _ *http.Request) {
 			<-block
-
-			called <- struct{}{}
 		})
 
 	opts := []api.Option{api.WithTimeout(20 * time.Millisecond)}
@@ -74,15 +73,6 @@ func TestClient_GoalWithTimeout(t *testing.T) {
 
 	errMsg := fmt.Sprintf("error %q does not contain string 'Timeout'", err)
 	assert.True(t, strings.Contains(err.Error(), "Timeout"), errMsg)
-
-	close(block)
-
-	select {
-	case <-called:
-		break
-	case <-time.After(50 * time.Millisecond):
-		t.Fatal("failed")
-	}
 }
 
 func TestClient_Goal_Err(t *testing.T) {
