@@ -144,36 +144,41 @@ func perl6BlockCommentEnd(rs []rune, i int) (int, bool) {
 		return 0, false
 	}
 
-	n := 1
-	for i+2+n < len(rs) && rs[i+2+n] == open {
-		n++
-	}
-
-	openSeq := strings.Repeat(string(open), n)
-	closeSeq := strings.Repeat(string(closing), n)
-
+	n := bracketRun(rs, i+2, open)
 	depth := 1
 
+	// Walk whole runs of the same bracket so the scan stays linear: a run of k
+	// brackets holds k/n complete n-bracket sequences.
 	for j := i + 2 + n; j < len(rs); {
-		rest := string(rs[j:min(j+n, len(rs))])
-
-		switch rest {
-		case openSeq:
-			depth++
-			j += n
-		case closeSeq:
-			depth--
-			j += n
-
-			if depth == 0 {
-				return j, true
+		switch rs[j] {
+		case open:
+			k := bracketRun(rs, j, open)
+			depth += k / n
+			j += k
+		case closing:
+			k := bracketRun(rs, j, closing)
+			if steps := k / n; steps >= depth {
+				return j + depth*n, true
 			}
+
+			depth -= k / n
+			j += k
 		default:
 			j++
 		}
 	}
 
 	return len(rs), true
+}
+
+// bracketRun returns how many times r repeats from rs[i].
+func bracketRun(rs []rune, i int, r rune) int {
+	k := 0
+	for i+k < len(rs) && rs[i+k] == r {
+		k++
+	}
+
+	return k
 }
 
 func perl6ClosingBracket(open rune) (rune, bool) {
