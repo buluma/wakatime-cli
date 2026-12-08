@@ -86,6 +86,10 @@ var (
 			"apikey",
 		},
 	}
+	apiURLOrder = map[FlagReadOrder][]string{
+		FlagReadOrderFlagPrecedence:          {"api-url", "apiurl", "api_url", "settings.api_url"},
+		FlagReadOrderProjectConfigPrecedence: {"settings.api_url", "api_url", "api-url", "apiurl"},
+	}
 	guessLanguageOrder = map[FlagReadOrder][]string{
 		FlagReadOrderFlagPrecedence:          {"guess-language", "settings.guess_language"},
 		FlagReadOrderProjectConfigPrecedence: {"settings.guess_language", "guess-language"},
@@ -303,7 +307,7 @@ func LoadAPIParams(ctx context.Context, v *viper.Viper, order FlagReadOrder) (AP
 		return API{}, err
 	}
 
-	apiURL, err := loadAPIURL(v)
+	apiURL, err := loadAPIURL(v, order)
 	if err != nil {
 		return API{}, err
 	}
@@ -460,10 +464,10 @@ func loadAPIURLPatterns(
 	return patterns, nil
 }
 
-func loadAPIURL(v *viper.Viper) (*url.URL, error) {
+func loadAPIURL(v *viper.Viper, order FlagReadOrder) (*url.URL, error) {
 	apiURLStr := api.BaseURL
 
-	if u := vipertools.FirstNonEmptyString(v, "api-url", "apiurl", "api_url", "settings.api_url"); u != "" {
+	if u := vipertools.FirstNonEmptyString(v, apiURLOrder[order]...); u != "" {
 		apiURLStr = u
 	}
 
@@ -929,12 +933,23 @@ func LoadAIParams(ctx context.Context, v *viper.Viper, _ FlagReadOrder) (AIParam
 	}, nil
 }
 
+// APIKeyKeys returns the flag and config keys an API key is read from.
+func APIKeyKeys() []string {
+	return slices.Clone(apiKeyOrder[FlagReadOrderFlagPrecedence])
+}
+
+// APIURLKeys returns the flag and config keys an API URL is read from.
+func APIURLKeys() []string {
+	return slices.Clone(apiURLOrder[FlagReadOrderFlagPrecedence])
+}
+
 // FlagReadOrderGroups returns the keys of every parameter whose precedence
 // depends on FlagReadOrder, each group in flag precedence order. The first key
 // set in a group is the value used without a project-level configuration file.
 func FlagReadOrderGroups() [][]string {
 	orders := []map[FlagReadOrder][]string{
 		apiKeyOrder,
+		apiURLOrder,
 		guessLanguageOrder,
 		excludeUnknownProjectOrder,
 		includeOnlyWithProjectFileOrder,
