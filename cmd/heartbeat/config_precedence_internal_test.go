@@ -223,6 +223,32 @@ func TestConfigPrecedence_APIURL(t *testing.T) {
 			WantURL: projectURL,
 			WantKey: precedenceProjectKey,
 		},
+		"legacy project apikey beats global api_key with project url": {
+			GlobalCfg:  "[settings]\napi_key = " + precedenceGlobalKey + "\n",
+			ProjectCfg: "[settings]\napikey = " + precedenceProjectKey + "\napi_url = " + projectURL + "\n",
+			WantURL:    projectURL,
+			WantKey:    precedenceProjectKey,
+		},
+		"legacy project apikey beats flag key with project url": {
+			Args:       []string{"--key", precedenceFlagKey},
+			ProjectCfg: "[settings]\napikey = " + precedenceProjectKey + "\napi_url = " + projectURL + "\n",
+			WantURL:    projectURL,
+			WantKey:    precedenceProjectKey,
+		},
+		"global project_api_key does not apply to project url": {
+			Args:       []string{"--key", precedenceFlagKey},
+			GlobalCfg:  "[project_api_key]\n.* = " + precedenceOtherKey + "\n",
+			ProjectCfg: "[settings]\napi_key = " + precedenceProjectKey + "\napi_url = " + projectURL + "\n",
+			WantURL:    projectURL,
+			WantKey:    precedenceProjectKey,
+		},
+		"global api_urls entry without url does not apply to project url": {
+			Args:       []string{"--key", precedenceFlagKey},
+			GlobalCfg:  "[api_urls]\n.* = |" + precedenceOtherKey + "\n",
+			ProjectCfg: "[settings]\napi_key = " + precedenceProjectKey + "\napi_url = " + projectURL + "\n",
+			WantURL:    projectURL,
+			WantKey:    precedenceProjectKey,
+		},
 		"project url without project key is ignored over flag": {
 			Args:       []string{"--key", precedenceFlagKey, "--api-url", flagURL},
 			ProjectCfg: "[settings]\napi_url = " + projectURL + "\n",
