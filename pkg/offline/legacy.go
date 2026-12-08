@@ -18,7 +18,8 @@ const dbLegacyFilename = ".wakatime.bdb"
 // QueueFilepathLegacy returns the path for offline queue db file. If
 // the user's $HOME folder cannot be detected, it defaults to the
 // current directory.
-// This is used to support the old db file name and will be removed in the future.
+// This is used to support the old db file name and will be removed in the future;
+// see docs/legacy-offline-queue.md for when.
 func QueueFilepathLegacy(ctx context.Context, v *viper.Viper) (string, error) {
 	paramFile := vipertools.GetString(v, "offline-queue-file-legacy")
 	if paramFile != "" {
