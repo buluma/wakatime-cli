@@ -2,6 +2,7 @@ package offlineprint_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -80,6 +81,7 @@ func TestPrintOfflineHeartbeats(t *testing.T) {
 
 	assert.Equal(t, exitcode.Success, code)
 	assert.Equal(t, string(offlineHeartbeat)+"\n", output)
+	assert.True(t, json.Valid([]byte(output)), output)
 }
 
 func TestPrintOfflineHeartbeats_Empty(t *testing.T) {
@@ -119,6 +121,7 @@ func TestPrintOfflineHeartbeats_Empty(t *testing.T) {
 
 	assert.Equal(t, exitcode.Success, code)
 	assert.Equal(t, "[]\n", output)
+	assert.True(t, json.Valid([]byte(output)), output)
 }
 
 func TestPrintOfflineHeartbeats_OpenDBErr(t *testing.T) {
@@ -138,7 +141,8 @@ func TestPrintOfflineHeartbeats_OpenDBErr(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, exitcode.ErrGeneric, code)
 	assert.Contains(t, err.Error(), "failed to read offline heartbeats")
-	assert.Contains(t, output, "failed to open db file")
+	assert.Contains(t, err.Error(), "failed to open db file")
+	assert.Empty(t, output, "errors must not be written to stdout")
 }
 
 func TestPrintOfflineHeartbeats_QueueFilepathErr(t *testing.T) {
@@ -177,7 +181,10 @@ func TestPrintOfflineHeartbeats_CorruptDBErrReturnsWakaExitCode(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, exitcode.Success, code)
 	assert.Contains(t, err.Error(), "failed to read offline heartbeats")
-	assert.Contains(t, output, "moved corrupt db file")
+	assert.Contains(t, err.Error(), "moved corrupt db file")
+	// the corrupt queue was moved aside, so the queue is empty and the exit code is success
+	assert.Equal(t, "[]\n", output)
+	assert.True(t, json.Valid([]byte(output)), output)
 	assert.NoFileExists(t, queueFilepath)
 
 	backups, globErr := filepath.Glob(queueFilepath + ".corrupt.*")

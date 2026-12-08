@@ -28,21 +28,28 @@ func Run(ctx context.Context, v *viper.Viper) (int, error) {
 
 	p := params.LoadOfflineParams(ctx, v, params.FlagReadOrderFlagPrecedence)
 
+	// Stdout carries only the JSON list, so callers can parse it; errors go
+	// through the CLI error path (log and exit code) instead.
 	hh, err := offline.ReadHeartbeats(ctx, queueFilepath, p.PrintMax)
 	if err != nil {
-		fmt.Println(err)
+		err = fmt.Errorf("failed to read offline heartbeats: %w", err)
 
 		var errwaka wakaerror.Error
 		if errors.As(err, &errwaka) {
-			return errwaka.ExitCode(), fmt.Errorf("failed to read offline heartbeats: %w", err)
+			// A corrupt queue is moved aside and exits successfully, so the
+			// queue is now empty.
+			if errwaka.ExitCode() == exitcode.Success {
+				fmt.Print("[]\n")
+			}
+
+			return errwaka.ExitCode(), err
 		}
 
-		return exitcode.ErrGeneric, fmt.Errorf("failed to read offline heartbeats: %w", err)
+		return exitcode.ErrGeneric, err
 	}
 
 	data, err := jsonWithoutEscaping(hh)
 	if err != nil {
-		fmt.Println(err)
 		return exitcode.ErrGeneric, fmt.Errorf("failed to json marshal offline heartbeats: %w", err)
 	}
 
