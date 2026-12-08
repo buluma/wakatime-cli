@@ -38,6 +38,26 @@ func TestPerl6_AnalyseText(t *testing.T) {
 			Filepath: "testdata/perl6_pod.pl6",
 			Expected: 0.4,
 		},
+		"block comment": {
+			Filepath: "testdata/perl6_block_comment.pl6",
+			Expected: 0,
+		},
+		"nested block comment": {
+			Filepath: "testdata/perl6_block_comment_nested.pl6",
+			Expected: 0,
+		},
+		"doubled bracket block comment": {
+			Filepath: "testdata/perl6_block_comment_doubled.pl6",
+			Expected: 0,
+		},
+		"declarator block": {
+			Filepath: "testdata/perl6_declarator_block.pl6",
+			Expected: 0,
+		},
+		"code after block comment": {
+			Filepath: "testdata/perl6_code_after_block_comment.pl6",
+			Expected: 1.0,
+		},
 	}
 
 	for name, test := range tests {

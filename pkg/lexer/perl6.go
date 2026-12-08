@@ -50,13 +50,15 @@ func (l Perl6) Lexer() chroma.Lexer {
 			hasPerlDecl bool
 		)
 
+		// Code inside block comments must not drive detection.
+		text = perl6StripBlockComments(text)
+
 		// Check for my/our/has declarations.
 		if perl6AnalyserDecl.MatchString(text) {
 			result = 0.8
 			hasPerlDecl = true
 		}
 
-		// XXX handle block comments.
 		lines := perl6StripPod(text)
 
 		for _, line := range lines {
@@ -95,6 +97,100 @@ func (l Perl6) Lexer() chroma.Lexer {
 	})
 
 	return lexer
+}
+
+// perl6StripBlockComments removes embedded comments (#`( ... )) and
+// declarator blocks (#|( ... ), #=( ... )). The opening bracket may be
+// repeated (#`{{ ... }}), and the same bracket sequence nests inside. Line
+// breaks inside a comment are kept so the remaining lines stay in place.
+func perl6StripBlockComments(text string) string {
+	var (
+		b  strings.Builder
+		rs = []rune(text)
+	)
+
+	for i := 0; i < len(rs); {
+		end, ok := perl6BlockCommentEnd(rs, i)
+		if !ok {
+			b.WriteRune(rs[i])
+			i++
+
+			continue
+		}
+
+		for _, r := range rs[i:end] {
+			if r == '\n' {
+				b.WriteRune(r)
+			}
+		}
+
+		i = end
+	}
+
+	return b.String()
+}
+
+// perl6BlockCommentEnd returns the index after the block comment starting at
+// rs[i], if one starts there. An unclosed comment runs to the end of the text.
+func perl6BlockCommentEnd(rs []rune, i int) (int, bool) {
+	if i+2 >= len(rs) || rs[i] != '#' || !strings.ContainsRune("`|=", rs[i+1]) {
+		return 0, false
+	}
+
+	open := rs[i+2]
+
+	closing, ok := perl6ClosingBracket(open)
+	if !ok {
+		return 0, false
+	}
+
+	n := 1
+	for i+2+n < len(rs) && rs[i+2+n] == open {
+		n++
+	}
+
+	openSeq := strings.Repeat(string(open), n)
+	closeSeq := strings.Repeat(string(closing), n)
+
+	depth := 1
+
+	for j := i + 2 + n; j < len(rs); {
+		rest := string(rs[j:min(j+n, len(rs))])
+
+		switch rest {
+		case openSeq:
+			depth++
+			j += n
+		case closeSeq:
+			depth--
+			j += n
+
+			if depth == 0 {
+				return j, true
+			}
+		default:
+			j++
+		}
+	}
+
+	return len(rs), true
+}
+
+func perl6ClosingBracket(open rune) (rune, bool) {
+	switch open {
+	case '(':
+		return ')', true
+	case '[':
+		return ']', true
+	case '{':
+		return '}', true
+	case '<':
+		return '>', true
+	case '«':
+		return '»', true
+	default:
+		return 0, false
+	}
 }
 
 func perl6StripPod(text string) []string {
