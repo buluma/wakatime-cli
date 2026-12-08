@@ -29,7 +29,7 @@ func TestLoadParamsInternalBranches(t *testing.T) {
 
 	_, err = loadAISyncParams(t.Context(), viper.New(), paramspkg.FlagReadOrderFlagPrecedence)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "failed to load API params")
+	assert.Contains(t, err.Error(), "failed to load API parameters")
 }
 
 func TestApplyAIParsingDisabledPassesThrough(t *testing.T) {

@@ -106,12 +106,12 @@ Cross-project isolation: overlays from project A do not leak into heartbeats fro
 6. **One bad overlay fails the whole send batch.** `handler.go:44-46` returns on the first overlay error, so heartbeats for unrelated projects in the same batch are not sent; they are rescued only because the error wraps `api.ErrAuth` and `Run` saves offline. Non-auth overlay errors (e.g. unreadable `.wakatime`) are not rescued by `Run`. In AI sync nothing is rescued. Fixed (WAKA-90): only the affected heartbeats are skipped and the rest are sent; the skip is reported as `heartbeat.ErrSkipped`, and AI checkpoints commit since the skipped activity is dropped on purpose. Tests: `TestConfigPrecedence_InvalidProjectOverlay_SkipsAffectedHeartbeats`, `TestRun_BrokenProjectConfigSkipsOnlyAffectedHeartbeats`.
 7. **Offline save swallows handler errors.** The handler error was discarded, so an overlay or preprocessing error dropped the batch while `SaveHeartbeats` returned `nil`. Fixed (WAKA-65): `saveHeartbeats` returns handler and queue write errors (`offline.go:74-82`).
 8. **Exit code conflation.** `Run` returns `ErrAuth` for any `loadParams` error (`heartbeat.go:48`) and `ErrConfigFileParse` when the subsequent save fails (`heartbeat.go:45`). Fixed (WAKA-92): only an `api.ErrAuth` cause exits `ErrAuth`, other parameter errors exit `ErrGeneric`, and a failed save no longer changes the code. Test: `TestRun_LoadParamsExitCodes`. `RunAISyncActivity` still maps every parameter error to `ErrAuth`.
-9. **Duplicated loaders.** Three near-identical loaders (`heartbeat.loadParams`, `loadAISyncParams`, `offline.loadParams`) differ only in API error policy and whether an entity is required. The offline loader passes `FlagReadOrderFlagPrecedence` to `LoadAIParams` regardless of `order` (`offline.go:118`); harmless today because `LoadAIParams` ignores the order. The duplicate `params.Offline.Disabled` check in `offline.saveHeartbeats` was removed (WAKA-106).
+9. **Duplicated loaders.** Three near-identical loaders (`heartbeat.loadParams`, `loadAISyncParams`, `offline.loadParams`) differed only in API error policy and whether an entity is required. Fixed (WAKA-98): they are one-line wrappers around `params.Load` with a `params.LoadPolicy` (`RequireEntity`, `IgnoreAPIErrors`), which also drops the offline loader's fixed `FlagReadOrderFlagPrecedence` for AI params. The duplicate `params.Offline.Disabled` check in `offline.saveHeartbeats` was removed (WAKA-106). Test: `TestLoad_Policy`.
 10. **Environment API key is lowest priority.** `WAKATIME_API_KEY` only applies when no flag, config or vault key exists (`params.go:590`), which matches `USAGE.md` but differs from the common "env overrides file" convention.
 
 ## Shared loader assessment
 
-Recommendation: **yes, but narrowly** — introduce one loader parameterised by policy, not a new configuration subsystem.
+Recommendation: **yes, but narrowly** — introduce one loader parameterised by policy, not a new configuration subsystem. Done in WAKA-98 as `params.Load(ctx, v, order, params.LoadPolicy)`; the proposal below is kept for context.
 
 Proposed shape (in `cmd/handler` or `pkg/params`):
 
@@ -138,7 +138,7 @@ Reasons for keeping it narrow:
 - Risk 3 is not a loader problem: it needs the destination (or the project path to re-resolve it) persisted with queued heartbeats, or offline sync to resolve overlays per heartbeat. That is a queue format/sync change and should be its own task.
 - A broader rewrite (e.g. moving all precedence into viper layers) would change user-visible behaviour documented in `USAGE.md` and is not justified by the current defects.
 
-Suggested sequencing: (1) overlay viper construction (risks 1, 2, 4) is fixed (WAKA-55, WAKA-56); (2) introduce the policy-based loader as a pure refactor under the characterization tests; (3) project-aware offline sync (risk 3) is done (WAKA-54); (4) `api_url` follows `FlagReadOrder` (risk 5, WAKA-96); proxy, timeout and SSL stay flag-first.
+Suggested sequencing: (1) overlay viper construction (risks 1, 2, 4) is fixed (WAKA-55, WAKA-56); (2) the policy-based loader is in place (WAKA-98); (3) project-aware offline sync (risk 3) is done (WAKA-54); (4) `api_url` follows `FlagReadOrder` (risk 5, WAKA-96); proxy, timeout and SSL stay flag-first.
 
 ## Checks to keep before implementing
 
