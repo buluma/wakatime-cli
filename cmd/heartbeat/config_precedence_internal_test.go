@@ -189,26 +189,74 @@ func TestConfigPrecedence_APIKeyAndSanitize(t *testing.T) {
 	}
 }
 
-// api_url ignores FlagReadOrder: --api-url always beats any config file, including a project overlay,
-// unlike api_key. This pins that inconsistency.
-func TestConfigPrecedence_APIURLIgnoresProjectPrecedence(t *testing.T) {
-	t.Setenv("WAKATIME_API_KEY", "")
-
-	root := t.TempDir()
-	entity := writePrecedenceProject(t, root, "project", "[settings]\napi_url = https://project.example.com/api\n")
-
-	v := newPrecedenceViper(t,
-		"--key", precedenceFlagKey,
-		"--api-url", "https://flag.example.com/api",
-		"--entity", entity,
-		"--entity-type", "file",
+// api_url follows FlagReadOrder like api_key: a project file beats --api-url, and without a
+// project api_url the flag still beats the global config.
+func TestConfigPrecedence_APIURL(t *testing.T) {
+	const (
+		flagURL    = "https://flag.example.com/api"
+		globalURL  = "https://global.example.com/api"
+		projectURL = "https://project.example.com/api"
 	)
 
-	results, err := processWithProjectConfig(t, v, entity)
-	require.NoError(t, err)
-	require.Len(t, results, 1)
+	tests := map[string]struct {
+		Args       []string
+		GlobalCfg  string
+		ProjectCfg string
+		WantURL    string
+		WantKey    string
+	}{
+		"project url and key beat flags": {
+			Args:       []string{"--key", precedenceFlagKey, "--api-url", flagURL},
+			ProjectCfg: "[settings]\napi_key = " + precedenceProjectKey + "\napi_url = " + projectURL + "\n",
+			WantURL:    projectURL,
+			WantKey:    precedenceProjectKey,
+		},
+		"project url beats flag url, flag key kept": {
+			Args:       []string{"--key", precedenceFlagKey, "--api-url", flagURL},
+			ProjectCfg: "[settings]\napi_url = " + projectURL + "\n",
+			WantURL:    projectURL,
+			WantKey:    precedenceFlagKey,
+		},
+		"project url beats global url": {
+			Args:       []string{"--key", precedenceFlagKey},
+			GlobalCfg:  "[settings]\napi_url = " + globalURL + "\n",
+			ProjectCfg: "[settings]\napi_url = " + projectURL + "\n",
+			WantURL:    projectURL,
+			WantKey:    precedenceFlagKey,
+		},
+		"flag url beats global url with unrelated project file": {
+			Args:       []string{"--key", precedenceFlagKey, "--api-url", flagURL},
+			GlobalCfg:  "[settings]\napi_url = " + globalURL + "\n",
+			ProjectCfg: "[settings]\napi_key = " + precedenceProjectKey + "\n",
+			WantURL:    flagURL,
+			WantKey:    precedenceProjectKey,
+		},
+		"flag url beats global url without project file": {
+			Args:      []string{"--key", precedenceFlagKey, "--api-url", flagURL},
+			GlobalCfg: "[settings]\napi_url = " + globalURL + "\n",
+			WantURL:   flagURL,
+			WantKey:   precedenceFlagKey,
+		},
+	}
 
-	assert.Equal(t, "https://flag.example.com/api", results[0].Heartbeat.APIURL)
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("WAKATIME_API_KEY", "")
+
+			root := t.TempDir()
+			entity := writePrecedenceProject(t, root, "project", test.ProjectCfg)
+
+			v := newPrecedenceViper(t, append(test.Args, "--entity", entity, "--entity-type", "file")...)
+			readPrecedenceGlobalConfig(t, v, root, test.GlobalCfg)
+
+			results, err := processWithProjectConfig(t, v, entity)
+			require.NoError(t, err)
+			require.Len(t, results, 1)
+
+			assert.Equal(t, test.WantURL, results[0].Heartbeat.APIURL)
+			assert.Equal(t, test.WantKey, results[0].Heartbeat.APIKey)
+		})
+	}
 }
 
 func TestConfigPrecedence_CrossProjectIsolation(t *testing.T) {
@@ -347,6 +395,53 @@ func TestConfigPrecedence_OfflineQueueKeepsProjectAPIKey(t *testing.T) {
 
 	require.Len(t, authHeaders, 1)
 	assert.Equal(t, "Basic "+base64.StdEncoding.EncodeToString([]byte(precedenceProjectKey)), authHeaders[0])
+}
+
+func TestConfigPrecedence_OfflineQueueKeepsProjectAPIURL(t *testing.T) {
+	t.Setenv("WAKATIME_API_KEY", "")
+
+	var projectCalls, flagCalls int
+
+	projectSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		projectCalls++
+
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"responses":[[null,201]]}`))
+	}))
+	defer projectSrv.Close()
+
+	flagSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		flagCalls++
+
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"responses":[[null,201]]}`))
+	}))
+	defer flagSrv.Close()
+
+	root := t.TempDir()
+	entity := writePrecedenceProject(t, root, "project", "[settings]\napi_url = "+projectSrv.URL+"\n")
+	queueFile := filepath.Join(t.TempDir(), "offline.bdb")
+
+	v := newPrecedenceViper(t,
+		"--key", precedenceFlagKey,
+		"--api-url", flagSrv.URL,
+		"--entity", entity,
+		"--entity-type", "file",
+	)
+
+	params, err := loadParams(t.Context(), v, paramspkg.FlagReadOrderFlagPrecedence)
+	require.NoError(t, err)
+
+	err = offlinecmd.SaveHeartbeatsWithParams(t.Context(), v, queueFile, []heartbeatpkg.Heartbeat{
+		precedenceFileHeartbeat(entity),
+	}, params)
+	require.NoError(t, err)
+
+	err = offlinesync.SyncOfflineActivity(t.Context(), v, queueFile)
+	require.NoError(t, err)
+
+	assert.Equal(t, 1, projectCalls)
+	assert.Zero(t, flagCalls)
 }
 
 func TestConfigPrecedence_InvalidAPIConfig_SendFailsOfflineSaves(t *testing.T) {

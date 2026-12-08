@@ -84,6 +84,7 @@ some/submodule/name = new project name
 ### Project Config
 
 Creating a `.wakatime` file in your project will overwrite your main `~/.wakatime.cfg` configs with the ones in your project config.
+Its `api_key` and `api_url` also win over the `--key` and `--api-url` command-line arguments, so a project can send its activity to its own server and account. Make sure a project file that sets `api_url` also sets the matching `api_key`, or your main key is sent to that server.
 For example, if you want to ignore files in a `build` folder for `some-project`, but not in other projects then create a `.wakatime` file in `some-project` folder with these contents:
 
 ```ini

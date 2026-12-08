@@ -86,6 +86,10 @@ var (
 			"apikey",
 		},
 	}
+	apiURLOrder = map[FlagReadOrder][]string{
+		FlagReadOrderFlagPrecedence:          {"api-url", "apiurl", "api_url", "settings.api_url"},
+		FlagReadOrderProjectConfigPrecedence: {"settings.api_url", "api_url", "api-url", "apiurl"},
+	}
 	guessLanguageOrder = map[FlagReadOrder][]string{
 		FlagReadOrderFlagPrecedence:          {"guess-language", "settings.guess_language"},
 		FlagReadOrderProjectConfigPrecedence: {"settings.guess_language", "guess-language"},
@@ -303,7 +307,7 @@ func LoadAPIParams(ctx context.Context, v *viper.Viper, order FlagReadOrder) (AP
 		return API{}, err
 	}
 
-	apiURL, err := loadAPIURL(v)
+	apiURL, err := loadAPIURL(v, order)
 	if err != nil {
 		return API{}, err
 	}
@@ -460,10 +464,10 @@ func loadAPIURLPatterns(
 	return patterns, nil
 }
 
-func loadAPIURL(v *viper.Viper) (*url.URL, error) {
+func loadAPIURL(v *viper.Viper, order FlagReadOrder) (*url.URL, error) {
 	apiURLStr := api.BaseURL
 
-	if u := vipertools.FirstNonEmptyString(v, "api-url", "apiurl", "api_url", "settings.api_url"); u != "" {
+	if u := vipertools.FirstNonEmptyString(v, apiURLOrder[order]...); u != "" {
 		apiURLStr = u
 	}
 
@@ -935,6 +939,7 @@ func LoadAIParams(ctx context.Context, v *viper.Viper, _ FlagReadOrder) (AIParam
 func FlagReadOrderGroups() [][]string {
 	orders := []map[FlagReadOrder][]string{
 		apiKeyOrder,
+		apiURLOrder,
 		guessLanguageOrder,
 		excludeUnknownProjectOrder,
 		includeOnlyWithProjectFileOrder,
