@@ -236,3 +236,39 @@ type fileExpertsCallerFunc func(context.Context, []heartbeat.Heartbeat) ([]heart
 func (f fileExpertsCallerFunc) FileExperts(ctx context.Context, hh []heartbeat.Heartbeat) ([]heartbeat.Result, error) {
 	return f(ctx, hh)
 }
+
+func TestFromResult(t *testing.T) {
+	experts := &fileexperts.FileExperts{Data: []fileexperts.Data{{User: fileexperts.User{Name: "john"}}}}
+
+	tests := map[string]struct {
+		Result heartbeat.Result
+		Want   *fileexperts.FileExperts
+		WantOK bool
+	}{
+		"file experts": {
+			Result: heartbeat.Result{FileExpert: experts},
+			Want:   experts,
+			WantOK: true,
+		},
+		"no file experts": {
+			Result: heartbeat.Result{},
+			WantOK: true,
+		},
+		"typed nil file experts": {
+			Result: heartbeat.Result{FileExpert: (*fileexperts.FileExperts)(nil)},
+			WantOK: true,
+		},
+		"other type": {
+			Result: heartbeat.Result{FileExpert: fileexperts.FileExperts{}},
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, ok := fileexperts.FromResult(test.Result)
+
+			assert.Equal(t, test.WantOK, ok)
+			assert.Equal(t, test.Want, got)
+		})
+	}
+}

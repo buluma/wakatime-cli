@@ -64,6 +64,20 @@ func NewHandle(caller Caller, opts ...heartbeat.HandleOption) heartbeat.Handle {
 	}
 }
 
+// FromResult returns the file experts the API client stored in a result.
+// heartbeat.Result holds them as any to avoid an import cycle. A result
+// without file experts returns nil and true, which renders as empty; a value
+// of another type returns false.
+func FromResult(result heartbeat.Result) (*FileExperts, bool) {
+	if result.FileExpert == nil {
+		return nil, true
+	}
+
+	experts, ok := result.FileExpert.(*FileExperts)
+
+	return experts, ok
+}
+
 // RenderFileExperts generates a text representation from file experts of the current day.
 // If out is set to output.RawJSONOutput or output.JSONOutput, the response will be marshaled to JSON.
 // Expects an array of users for the current day. Will return an error otherwise.

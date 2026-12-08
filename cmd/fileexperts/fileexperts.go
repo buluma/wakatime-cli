@@ -76,10 +76,12 @@ func FileExperts(ctx context.Context, v *viper.Viper) (string, error) {
 		return "", nil
 	}
 
-	output, err := fileexperts.RenderFileExperts(
-		results[0].FileExpert.(*fileexperts.FileExperts),
-		params.StatusBar.Output,
-	)
+	experts, ok := fileexperts.FromResult(results[0])
+	if !ok {
+		return "", fmt.Errorf("unexpected file experts result of type %T", results[0].FileExpert)
+	}
+
+	output, err := fileexperts.RenderFileExperts(experts, params.StatusBar.Output)
 	if err != nil {
 		return "", fmt.Errorf("failed generating fileexpert output: %s", err)
 	}
