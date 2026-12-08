@@ -299,6 +299,52 @@ type (
 	}
 )
 
+// LoadPolicy is what a heartbeat command needs from its parameters.
+type LoadPolicy struct {
+	// RequireEntity loads the params of a CLI heartbeat, which needs an
+	// entity. Without it only the params to process heartbeats are loaded.
+	RequireEntity bool
+	// IgnoreAPIErrors lets a command continue without valid API params, as
+	// saving heartbeats offline does.
+	IgnoreAPIErrors bool
+}
+
+// Load loads the parameters shared by the heartbeat send, AI sync and offline
+// save commands. An API params error is returned together with the other
+// params, unless the policy ignores it.
+func Load(ctx context.Context, v *viper.Viper, order FlagReadOrder, policy LoadPolicy) (Params, error) {
+	if v == nil {
+		return Params{}, errors.New("viper instance unset")
+	}
+
+	loadHeartbeat, kind := LoadHeartbeatProcessingParams, "heartbeat processing"
+	if policy.RequireEntity {
+		loadHeartbeat, kind = LoadHeartbeatParams, "heartbeat"
+	}
+
+	heartbeatParams, err := loadHeartbeat(ctx, v, order)
+	if err != nil {
+		return Params{}, fmt.Errorf("failed to load %s params: %w", kind, err)
+	}
+
+	apiParams, err := LoadAPIParams(ctx, v, order)
+
+	switch {
+	case err == nil:
+	case policy.IgnoreAPIErrors:
+		err = nil
+	default:
+		err = fmt.Errorf("failed to load API parameters: %w", err)
+	}
+
+	return Params{
+		AI:        heartbeatParams.AIParams,
+		API:       apiParams,
+		Heartbeat: heartbeatParams,
+		Offline:   LoadOfflineParams(ctx, v, order),
+	}, err
+}
+
 // LoadAPIParams loads API params from viper.Viper instance. Returns ErrAuth
 // if failed to retrieve api key.
 func LoadAPIParams(ctx context.Context, v *viper.Viper, order FlagReadOrder) (API, error) {

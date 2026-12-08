@@ -3477,3 +3477,61 @@ func TestLoadAIParams_SyncDisabled(t *testing.T) {
 	assert.True(t, params.SyncDisabled)
 	assert.Empty(t, params.Exclude)
 }
+
+func TestLoad_Policy(t *testing.T) {
+	tests := map[string]struct {
+		Entity     string
+		Key        string
+		Policy     paramspkg.LoadPolicy
+		WantErr    string
+		WantEntity string
+	}{
+		"entity required and set": {
+			Entity:     "/tmp/main.go",
+			Key:        "00000000-0000-4000-8000-000000000000",
+			Policy:     paramspkg.LoadPolicy{RequireEntity: true},
+			WantEntity: "/tmp/main.go",
+		},
+		"entity required but missing": {
+			Key:     "00000000-0000-4000-8000-000000000000",
+			Policy:  paramspkg.LoadPolicy{RequireEntity: true},
+			WantErr: "failed to load heartbeat params: failed to retrieve entity",
+		},
+		"entity not required": {
+			Key: "00000000-0000-4000-8000-000000000000",
+		},
+		"api error returned": {
+			Entity:     "/tmp/main.go",
+			Policy:     paramspkg.LoadPolicy{RequireEntity: true},
+			WantErr:    "failed to load API parameters: api key not found or empty",
+			WantEntity: "/tmp/main.go",
+		},
+		"api error ignored": {
+			Entity:     "/tmp/main.go",
+			Policy:     paramspkg.LoadPolicy{RequireEntity: true, IgnoreAPIErrors: true},
+			WantEntity: "/tmp/main.go",
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("WAKATIME_API_KEY", "")
+
+			v := viper.New()
+			v.Set("entity", test.Entity)
+			v.Set("key", test.Key)
+
+			p, err := paramspkg.Load(t.Context(), v, paramspkg.FlagReadOrderFlagPrecedence, test.Policy)
+			if test.WantErr != "" {
+				require.EqualError(t, err, test.WantErr)
+			} else {
+				require.NoError(t, err)
+			}
+
+			assert.Equal(t, test.WantEntity, p.Heartbeat.Entity)
+		})
+	}
+
+	_, err := paramspkg.Load(t.Context(), nil, paramspkg.FlagReadOrderFlagPrecedence, paramspkg.LoadPolicy{})
+	require.EqualError(t, err, "viper instance unset")
+}

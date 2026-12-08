@@ -67,25 +67,5 @@ func loadAISyncParams(
 	v *viper.Viper,
 	order params.FlagReadOrder,
 ) (params.Params, error) {
-	aiParams, err := params.LoadAIParams(ctx, v, order)
-	if err != nil {
-		return params.Params{}, fmt.Errorf("failed to load ai params: %w", err)
-	}
-
-	apiParams, err := params.LoadAPIParams(ctx, v, order)
-	if err != nil {
-		return params.Params{}, fmt.Errorf("failed to load API params: %w", err)
-	}
-
-	heartbeatParams, err := params.LoadHeartbeatProcessingParams(ctx, v, order)
-	if err != nil {
-		return params.Params{}, fmt.Errorf("failed to load heartbeat processing params: %w", err)
-	}
-
-	return params.Params{
-		AI:        aiParams,
-		API:       apiParams,
-		Heartbeat: heartbeatParams,
-		Offline:   params.LoadOfflineParams(ctx, v, order),
-	}, nil
+	return params.Load(ctx, v, order, params.LoadPolicy{})
 }

@@ -108,29 +108,8 @@ func loadParams(
 	v *viper.Viper,
 	order params.FlagReadOrder,
 ) (params.Params, error) {
-	if v == nil {
-		return params.Params{}, errors.New("viper instance unset")
-	}
-
 	// ignore api param errors so we can still save heartbeats offline
-	apiParams, _ := params.LoadAPIParams(ctx, v, order)
-
-	aiParams, err := params.LoadAIParams(ctx, v, params.FlagReadOrderFlagPrecedence)
-	if err != nil {
-		return params.Params{}, fmt.Errorf("failed to load ai params: %w", err)
-	}
-
-	heartbeatParams, err := params.LoadHeartbeatParams(ctx, v, order)
-	if err != nil {
-		return params.Params{}, fmt.Errorf("failed to load heartbeat params: %s", err)
-	}
-
-	return params.Params{
-		AI:        aiParams,
-		API:       apiParams,
-		Heartbeat: heartbeatParams,
-		Offline:   params.LoadOfflineParams(ctx, v, order),
-	}, nil
+	return params.Load(ctx, v, order, params.LoadPolicy{RequireEntity: true, IgnoreAPIErrors: true})
 }
 
 func setLogFields(ctx context.Context, params params.Params) {

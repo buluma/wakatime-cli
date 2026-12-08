@@ -117,28 +117,7 @@ func loadParams(
 	v *viper.Viper,
 	order params.FlagReadOrder,
 ) (params.Params, error) {
-	var err error
-
-	if v == nil {
-		return params.Params{}, errors.New("viper instance unset")
-	}
-
-	heartbeatParams, err := params.LoadHeartbeatParams(ctx, v, order)
-	if err != nil {
-		return params.Params{}, fmt.Errorf("failed to load heartbeat params: %s", err)
-	}
-
-	apiParams, err := params.LoadAPIParams(ctx, v, order)
-	if err != nil {
-		err = fmt.Errorf("failed to load API parameters: %w", err)
-	}
-
-	return params.Params{
-		AI:        heartbeatParams.AIParams,
-		API:       apiParams,
-		Heartbeat: heartbeatParams,
-		Offline:   params.LoadOfflineParams(ctx, v, order),
-	}, err
+	return params.Load(ctx, v, order, params.LoadPolicy{RequireEntity: true})
 }
 
 func buildHandle(ctx context.Context, v *viper.Viper, params params.Params, queueFilepath string) (heartbeat.Handle, error) {
