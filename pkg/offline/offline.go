@@ -33,6 +33,11 @@ const (
 	// maxRequeueAttempts defines the maximum number of attempts to requeue heartbeats,
 	// which could not successfully be sent to the WakaTime API.
 	maxRequeueAttempts = 3
+	// maxOpenAttempts limits how often openDB reopens a queue file that a
+	// compaction replaced while it waited for the lock. Each reopen means a
+	// compaction finished, and a compacted file does not qualify again until
+	// another backlog drains, so this only stops a runaway loop.
+	maxOpenAttempts = 100
 	// PrintMaxDefault is the default maximum number of heartbeats to print.
 	PrintMaxDefault = 10
 	// RateLimitDefaultSeconds is the default seconds between sending heartbeats
@@ -211,6 +216,11 @@ func Sync(ctx context.Context, filepath string, syncLimit int) func(next heartbe
 			}
 
 			alreadySent += len(hh)
+		}
+
+		// Compaction failure leaves a working, just larger, queue file.
+		if err := compactIfMostlyFree(ctx, filepath); err != nil {
+			logger.Warnf("failed to compact offline queue: %s", err)
 		}
 
 		return nil
@@ -641,18 +651,44 @@ func openDB(ctx context.Context, filepath string) (db *bolt.DB, _ func(), err er
 		}
 	}()
 
-	// The queue can hold API keys pinned by project-level .wakatime files, so
-	// like the config file it is readable by its owner only.
-	db, err = bolt.Open(filepath, 0600, &bolt.Options{Timeout: 30 * time.Second})
-	if err != nil {
-		if isCorruptDBError(err) {
-			return nil, nil, resetCorruptDBError(filepath, fmt.Errorf("failed to open db file: %w", err))
+	logger := log.Extract(ctx)
+
+	for attempt := 1; ; attempt++ {
+		var opened *os.File
+
+		// The queue can hold API keys pinned by project-level .wakatime files, so
+		// like the config file it is readable by its owner only.
+		db, err = bolt.Open(filepath, 0600, &bolt.Options{
+			Timeout: 30 * time.Second,
+			OpenFile: func(name string, flag int, perm os.FileMode) (*os.File, error) {
+				f, err := os.OpenFile(name, flag, perm) // nolint:gosec
+				opened = f
+
+				return f, err
+			},
+		})
+		if err != nil {
+			if isCorruptDBError(err) {
+				return nil, nil, resetCorruptDBError(filepath, fmt.Errorf("failed to open db file: %w", err))
+			}
+
+			return nil, nil, fmt.Errorf("failed to open db file: %w", err)
 		}
 
-		return nil, nil, fmt.Errorf("failed to open db file: %w", err)
-	}
+		// A compaction may have replaced the file while this process waited for
+		// its lock; writes to the old file would be lost.
+		if openedFileIsPath(opened, filepath) {
+			break
+		}
 
-	logger := log.Extract(ctx)
+		if err := db.Close(); err != nil {
+			logger.Debugf("failed to close replaced db file: %s", err)
+		}
+
+		if attempt == maxOpenAttempts {
+			return nil, nil, fmt.Errorf("failed to open db file: replaced %d times while waiting for its lock", attempt)
+		}
+	}
 
 	// bolt.Open only applies the mode to a new file; tighten older queues too.
 	if err := os.Chmod(filepath, 0600); err != nil {
