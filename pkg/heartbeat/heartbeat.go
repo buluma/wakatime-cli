@@ -255,7 +255,8 @@ type Result struct {
 	ID     string
 	// Heartbeat is the original heartbeat that was sent.
 	Heartbeat Heartbeat
-	// it's a temporary solution before we have a better way to handle (avoid import cycle)
+	// it's a temporary solution before we have a better way to handle (avoid import cycle).
+	// Read it with fileexperts.FromResult.
 	FileExpert any
 }
 
