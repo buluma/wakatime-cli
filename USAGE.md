@@ -158,6 +158,8 @@ sync_ai_disabled = true
 Both preserve human heartbeats. Path patterns apply to file entities; AI session
 heartbeats that have no file path cannot match `exclude_ai`.
 
+Some AI activity has no file path: prompts, responses and token usage that a tool records for the session rather than for a file. These heartbeats have an `app` entity instead of a file, so neither `exclude_ai` nor a project `.wakatime` file applies to them, because there is no path to match or to find the project folder from. For example, with `exclude_ai = /overnight-codex/`, Codex edits to files under `/overnight-codex/` are skipped, but the Codex session's prompt and response activity is still logged. To drop fileless AI activity, set `sync_ai_disabled = true` in `~/.wakatime.cfg` (or pass `--sync-ai-disabled`), which disables AI tracking everywhere; a `sync_ai_disabled` in a project `.wakatime` file only covers that project's file activity.
+
 ### Project Map Section
 
 A key value pair list separated by new line, where the value before equal sign is the regex pattern and the latter is the override project name. Use when a project should be renamed to another when sent to the API. The order of the project map is important, the first match is used. Do not add any leading space before the regex pattern.
@@ -267,6 +269,29 @@ Examples:
 | `team/{project}/main`       | `dashboard` | `team/dashboard/main`  |
 
 This is useful when you want to organize projects under a common namespace (like your company or team name) without hardcoding the folder name.
+
+## AI Coding Activity
+
+### Platform Support
+
+AI transcript parsing works on every supported OS and architecture, except that sources stored in SQLite databases are not built on NetBSD and DragonFly BSD (all architectures), or on FreeBSD and OpenBSD other than amd64 and arm64. On those targets the CLI reads nothing from them and logs no error:
+
+- Cody, Crush, Cursor, Forge, Goose, Hermes, OpenCode, Qoder, Warp, Windsurf, Zed and ZCode emit no AI activity.
+- Copilot, Cursor Agent, Gemini, Kilo Code and QuickDesk emit only the activity found in their JSON transcript files; their SQLite stores (for Gemini, the Antigravity store) are skipped.
+
+### Qwen Code Session Location
+
+Qwen Code sessions are read from the first of:
+
+1. `QWEN_RUNTIME_DIR`, when set. `~` expands to the home folder; a relative path is resolved against the working directory of the process that runs `wakatime-cli` (usually the editor plugin), so use an absolute path.
+2. `advanced.runtimeOutputDir` in `settings.json` under the Qwen home folder, when it is absolute or starts with `~`.
+3. The Qwen home folder: `QWEN_HOME`, or `~/.qwen` by default.
+
+A relative `runtimeOutputDir` is relative to the folder Qwen Code was started in, which the CLI cannot know, so it is ignored and the CLI falls back to the Qwen home folder. If you use one, set `QWEN_RUNTIME_DIR` to the same folder as an absolute path in the environment of your editor.
+
+## Large Files
+
+Files larger than 5 MiB are only partly read. Language detection from file contents and dependency detection use only the first 5 MiB, and the CLI does not count the file's lines, so the heartbeat has no `lines` value unless the plugin passed one. With `--verbose` or `debug = true`, the log shows `exceeds max file size` for such files. This limit is fixed and cannot be configured.
 
 ## Internal INI Config File
 

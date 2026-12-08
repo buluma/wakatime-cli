@@ -63,10 +63,6 @@ func saveHeartbeats(
 		return nil
 	}
 
-	if params.Offline.Disabled {
-		return errors.New("saving to offline db disabled")
-	}
-
 	handleOpts := initHandleOptions()
 	sender := heartbeat.NewHandle(offline.QueueOnly{Filepath: queueFilepath}, filter.WithLengthValidator())
 	handle := handler.New(v, handler.Config{
