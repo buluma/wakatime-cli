@@ -125,6 +125,7 @@ type (
 		ID                string
 		InputTokens       int64
 		CachedInputTokens int64
+		CacheWriteTokens  int64
 		OutputTokens      int64
 	}
 )
@@ -600,15 +601,17 @@ func (Claude) subscriptionPlanFromConfig(path string) (string, error) {
 }
 
 func (g Claude) parseTranscript(ctx context.Context, transcript string) (Heartbeats, error) {
-	return g.parseTranscriptWithPrefix(ctx, transcript, "")
+	return g.parseTranscriptWithPrefix(ctx, transcript, "", true)
 }
 
 // parseTranscriptWithPrefix parses a transcript looking up each line's cutoff
 // under sessionPrefix+sessionID. Callers that rewrite AISession afterwards
 // (like OpenClaude) must pass that same prefix so the lookup matches the
-// session id recorded in the checkpoint.
+// session id recorded in the checkpoint. flushTokens emits usage logged after
+// the transcript's last activity on a token-only heartbeat; callers that
+// discard token counts pass false so no empty heartbeat is sent.
 func (g Claude) parseTranscriptWithPrefix(
-	ctx context.Context, transcript, sessionPrefix string,
+	ctx context.Context, transcript, sessionPrefix string, flushTokens bool,
 ) (Heartbeats, error) {
 	logger := log.Extract(ctx)
 
@@ -626,8 +629,10 @@ func (g Claude) parseTranscriptWithPrefix(
 
 	skipFirstLine := false
 
-	if info.Size() > maxTranscriptLineSize {
-		if _, err := fh.Seek(info.Size()-maxTranscriptLineSize, 0); err != nil {
+	if start := g.transcriptReadStart(transcript, info.Size()); start > 0 {
+		// Start one byte early and discard through the next newline. That drops a
+		// partial line, but keeps a full line that begins exactly at start.
+		if _, err := fh.Seek(start-1, 0); err != nil {
 			return nil, fmt.Errorf("failed to seek claude transcript %q: %s", transcript, err)
 		}
 
@@ -649,6 +654,11 @@ func (g Claude) parseTranscriptWithPrefix(
 		heartbeats Heartbeats
 		tokens     heartbeat.AITokens
 		lastMsg    claudeLastMessage
+		// boundaryEnd is set while reading lines at the session's checkpoint
+		// cutoff. Their usage was sent by an earlier sync, either on a heartbeat
+		// that the checkpoint filter deduplicates or on that sync's flush.
+		boundaryEnd time.Time
+		lastLine    claudeLogLine
 	)
 
 	claudeVersion := ""
@@ -700,15 +710,27 @@ func (g Claude) parseTranscriptWithPrefix(
 			ideSession = true
 		}
 
+		if !boundaryEnd.IsZero() && logLine.Timestamp.After(boundaryEnd) {
+			tokens = g.advanceTokens(tokens)
+			boundaryEnd = time.Time{}
+		}
+
 		tokens = g.claudeTokenCounts(logLine, tokens, &lastMsg)
 
 		if logLine.Timestamp.IsZero() {
 			continue
 		}
 
-		if !timestampAtOrAfterCutoff(logLine.Timestamp, ParserConfig(g).sessionAfter(sessionPrefix+sessionID)) {
+		after := ParserConfig(g).sessionAfter(sessionPrefix + sessionID)
+		if !timestampAtOrAfterCutoff(logLine.Timestamp, after) {
 			tokens = g.advanceTokens(tokens)
 			continue
+		}
+
+		lastLine = logLine
+
+		if g.checkpoint != nil && !logLine.Timestamp.After(after.Add(2*time.Microsecond)) {
+			boundaryEnd = after.Add(2 * time.Microsecond)
 		}
 
 		parsed := g.claudeHeartbeats(
@@ -724,10 +746,8 @@ func (g Claude) parseTranscriptWithPrefix(
 			tokens,
 		)
 		if len(parsed) == 0 {
-			if g.shouldAdvanceTokensForNoopToolResult(logLine.ToolUseResult) {
-				tokens = g.advanceTokens(tokens)
-			}
-
+			// Keep usage from lines without activity, such as assistant
+			// messages and tool results with no output, for the next heartbeat.
 			continue
 		}
 
@@ -740,7 +760,43 @@ func (g Claude) parseTranscriptWithPrefix(
 		return nil, fmt.Errorf("failed reading claude transcript %q: %s", transcript, err)
 	}
 
+	if flushTokens && boundaryEnd.IsZero() && !lastLine.Timestamp.IsZero() && g.hasTokenDelta(tokens) {
+		// Usage logged after the last activity, such as a session's final
+		// answer, would otherwise never be sent: the next sync starts after the
+		// checkpoint this flush records. Re-reading lines at that checkpoint
+		// skips their usage (see boundaryEnd), so it is not counted twice.
+		heartbeats = append(heartbeats, g.newHeartbeat(
+			nil,
+			sessionID,
+			&tokens,
+			sessionEntity,
+			heartbeat.AppType,
+			heartbeat.PointerTo(false),
+			cwd,
+			heartbeatTimestamp(lastLine.Timestamp),
+			g.userAgent(sessionEntity, claudeVersion, model, complexity, ideSession),
+		))
+	}
+
 	return translateWSLHeartbeats(transcript, heartbeats), nil
+}
+
+// transcriptReadStart reads a transcript seen for the first time in full,
+// which keeps backfills and syncs after downtime complete. A transcript that
+// grew resumes one line-size window before its previous end, so every new byte
+// is read and the preceding context restores the session, model and token
+// baselines.
+func (g Claude) transcriptReadStart(transcript string, size int64) int64 {
+	if g.checkpoint == nil {
+		return 0
+	}
+
+	previous, ok := g.checkpoint.Sources[transcript]
+	if !ok || previous.Size > size {
+		return 0
+	}
+
+	return max(previous.Size-maxTranscriptLineSize, 0)
 }
 
 func claudeNormalizeSubscriptionPlan(value string) string {
@@ -771,14 +827,6 @@ func claudeApplySubscriptionPlan(heartbeats Heartbeats, subscriptionPlan string)
 	return heartbeats
 }
 
-func (Claude) shouldAdvanceTokensForNoopToolResult(result *toolUseResultValue) bool {
-	if result == nil || result.String != nil {
-		return false
-	}
-
-	return true
-}
-
 func (g Claude) claudeTokenCounts(
 	line claudeLogLine,
 	previous heartbeat.AITokens,
@@ -794,9 +842,12 @@ func (g Claude) claudeTokenCounts(
 
 	current := previous
 
-	if line.Usage.InputTokens != nil || line.Usage.CacheCreationInputTokens != nil {
-		current.CurrentInput = claudeTokenValue(line.Usage.InputTokens) +
-			claudeTokenValue(line.Usage.CacheCreationInputTokens)
+	if line.Usage.InputTokens != nil {
+		current.CurrentInput = claudeTokenValue(line.Usage.InputTokens)
+	}
+
+	if line.Usage.CacheCreationInputTokens != nil {
+		current.CurrentCacheWrite = claudeTokenValue(line.Usage.CacheCreationInputTokens)
 	}
 
 	if line.Usage.CacheReadInputTokens != nil {
@@ -821,8 +872,9 @@ func (Claude) messageTokenCounts(
 	usage := msg.Usage
 	current := previous
 
-	inputTokens := claudeTokenValue(usage.InputTokens) + claudeTokenValue(usage.CacheCreationInputTokens)
+	inputTokens := claudeTokenValue(usage.InputTokens)
 	cachedInputTokens := claudeTokenValue(usage.CacheReadInputTokens)
+	cacheWriteTokens := claudeTokenValue(usage.CacheCreationInputTokens)
 
 	outputTokens := int64(0)
 
@@ -837,17 +889,20 @@ func (Claude) messageTokenCounts(
 		// Same message (streaming update): replace previous contribution with latest.
 		current.CurrentInput += inputTokens - lastMsg.InputTokens
 		current.CurrentCachedInput += cachedInputTokens - lastMsg.CachedInputTokens
+		current.CurrentCacheWrite += cacheWriteTokens - lastMsg.CacheWriteTokens
 		current.CurrentOutput += outputTokens - lastMsg.OutputTokens
 	} else {
 		// New message: accumulate onto the running total.
 		current.CurrentInput += inputTokens
 		current.CurrentCachedInput += cachedInputTokens
+		current.CurrentCacheWrite += cacheWriteTokens
 		current.CurrentOutput += outputTokens
 	}
 
 	lastMsg.ID = msg.ID
 	lastMsg.InputTokens = inputTokens
 	lastMsg.CachedInputTokens = cachedInputTokens
+	lastMsg.CacheWriteTokens = cacheWriteTokens
 	lastMsg.OutputTokens = outputTokens
 
 	return current
@@ -1067,13 +1122,15 @@ func (Claude) tokenDelta(tokens heartbeat.AITokens) (int64, int64) {
 func (g Claude) hasTokenDelta(tokens heartbeat.AITokens) bool {
 	input, output := g.tokenDelta(tokens)
 	cachedInput := tokens.CurrentCachedInput - tokens.LastCachedInput
+	cacheWrite := tokens.CurrentCacheWrite - tokens.LastCacheWrite
 
-	return input > 0 || cachedInput > 0 || output > 0
+	return input > 0 || cachedInput > 0 || cacheWrite > 0 || output > 0
 }
 
 func (Claude) advanceTokens(tokens heartbeat.AITokens) heartbeat.AITokens {
 	tokens.LastInput = tokens.CurrentInput
 	tokens.LastCachedInput = tokens.CurrentCachedInput
+	tokens.LastCacheWrite = tokens.CurrentCacheWrite
 	tokens.LastOutput = tokens.CurrentOutput
 
 	return tokens

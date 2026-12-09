@@ -1580,6 +1580,7 @@ func mergeHeartbeatCounts(dst *heartbeat.Heartbeat, src heartbeat.Heartbeat) {
 	dst.AIPromptLength += src.AIPromptLength
 	dst.AIInputTokens += src.AIInputTokens
 	dst.AICachedInputTokens += src.AICachedInputTokens
+	dst.AICacheWriteTokens += src.AICacheWriteTokens
 
 	dst.AIOutputTokens += src.AIOutputTokens
 	if dst.AISubscriptionPlan == "" {

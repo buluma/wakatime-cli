@@ -222,11 +222,11 @@ func TestClaudeTranscriptPrefixUsesPrefixedSessionCutoff(t *testing.T) {
 
 	g := Claude(ParserConfig{checkpoint: p})
 
-	got, err := g.parseTranscriptWithPrefix(t.Context(), path, "openclaude:")
+	got, err := g.parseTranscriptWithPrefix(t.Context(), path, "openclaude:", true)
 	require.NoError(t, err)
 	assert.Empty(t, got, "cutoff lookup must use the prefixed session id")
 
-	got, err = g.parseTranscriptWithPrefix(t.Context(), path, "")
+	got, err = g.parseTranscriptWithPrefix(t.Context(), path, "", true)
 	require.NoError(t, err)
 	assert.NotEmpty(t, got, "unprefixed session has no cutoff beyond the floor")
 }
@@ -359,8 +359,18 @@ func TestAISyncIndependentSessions(t *testing.T) {
 
 	second := sync()
 
+	// Claude sends usage logged after a session's last activity on the sync
+	// that reads it, so count its sessions across both syncs.
+	counted := append(Heartbeats{}, second...)
+
+	for _, h := range first {
+		if h.AISession == "slow" || h.AISession == "pending" {
+			counted = append(counted, h)
+		}
+	}
+
 	totals := make(map[string][3]int64)
-	for _, h := range second {
+	for _, h := range counted {
 		sum := totals[h.AISession]
 		sum[0] += h.AIInputTokens
 		sum[1] += h.AICachedInputTokens

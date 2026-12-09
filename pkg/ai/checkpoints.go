@@ -196,6 +196,7 @@ func (c ParserConfig) sessionAfter(id string) time.Time {
 type checkpointTokens struct {
 	Input  int64 `json:"input,omitempty"`
 	Cached int64 `json:"cached,omitempty"`
+	Write  int64 `json:"write,omitempty"`
 	Output int64 `json:"output,omitempty"`
 }
 
@@ -226,18 +227,20 @@ func (p *parserCheckpoint) filter(hh Heartbeats) Heartbeats {
 
 		index := occurrences[h.AISession][key]
 		occurrences[h.AISession][key]++
-		counts := checkpointTokens{h.AIInputTokens, h.AICachedInputTokens, h.AIOutputTokens}
+		counts := checkpointTokens{h.AIInputTokens, h.AICachedInputTokens, h.AICacheWriteTokens, h.AIOutputTokens}
 
 		if timestamp.Equal(previous.Cutoff) && index < len(previous.Boundary[key]) {
 			old := previous.Boundary[key][index]
 			counts.Input = max(counts.Input, old.Input)
 			counts.Cached = max(counts.Cached, old.Cached)
+			counts.Write = max(counts.Write, old.Write)
 			counts.Output = max(counts.Output, old.Output)
 			h.AIInputTokens = counts.Input - old.Input
 			h.AICachedInputTokens = counts.Cached - old.Cached
+			h.AICacheWriteTokens = counts.Write - old.Write
 
 			h.AIOutputTokens = counts.Output - old.Output
-			if h.AIInputTokens > 0 || h.AICachedInputTokens > 0 || h.AIOutputTokens > 0 {
+			if h.AIInputTokens > 0 || h.AICachedInputTokens > 0 || h.AICacheWriteTokens > 0 || h.AIOutputTokens > 0 {
 				// Some stores update usage in place without changing the activity's time.
 				// Emit only growth, at observation time, and retain the source checkpoint.
 				h.Time = heartbeatTimestamp(time.Now())
