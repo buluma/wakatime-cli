@@ -102,7 +102,7 @@ func TestClaudeParse(t *testing.T) {
 
 	got, err := parser.Parse(ctx)
 	require.NoError(t, err)
-	require.Len(t, got, 9)
+	require.Len(t, got, 10)
 
 	for _, heartbeat := range got {
 		assert.Equal(t, "pro", heartbeat.AISubscriptionPlan)
@@ -133,7 +133,8 @@ func TestClaudeParse(t *testing.T) {
 	require.NotNil(t, got[1].AILineChanges)
 	assert.Equal(t, -1, *got[1].AILineChanges)
 	assert.Zero(t, got[1].AIPromptLength)
-	assert.Equal(t, int64(13), got[1].AIInputTokens)
+	assert.Equal(t, int64(11), got[1].AIInputTokens)
+	assert.Equal(t, int64(2), got[1].AICacheWriteTokens)
 	assert.Equal(t, int64(7), got[1].AICachedInputTokens)
 	assert.Equal(t, int64(12), got[1].AIOutputTokens)
 	require.NotNil(t, got[1].IsWrite)
@@ -163,8 +164,9 @@ func TestClaudeParse(t *testing.T) {
 	assert.Nil(t, got[3].AILineChanges)
 	assert.Zero(t, got[3].AIPromptLength)
 	assert.Equal(t, "/tmp", got[3].ProjectPathOverride)
-	assert.Zero(t, got[3].AIInputTokens)
-	assert.Zero(t, got[3].AIOutputTokens)
+	// Usage from the agent result before it, which has no activity of its own.
+	assert.Equal(t, int64(4), got[3].AIInputTokens)
+	assert.Equal(t, int64(1), got[3].AIOutputTokens)
 	require.NotNil(t, got[3].IsWrite)
 	assert.False(t, *got[3].IsWrite)
 
@@ -213,6 +215,15 @@ func TestClaudeParse(t *testing.T) {
 	assert.Equal(t, int64(2), got[8].AIOutputTokens)
 	require.NotNil(t, got[8].IsWrite)
 	assert.True(t, *got[8].IsWrite)
+
+	// Usage logged after the last activity is sent on a token-only heartbeat.
+	assert.Equal(t, "Claude agent-worker", got[9].Entity)
+	assert.Equal(t, heartbeat.AppType, got[9].EntityType)
+	assert.Nil(t, got[9].AILineChanges)
+	assert.Zero(t, got[9].AIPromptLength)
+	assert.Equal(t, int64(8), got[9].AIInputTokens)
+	assert.Equal(t, int64(2), got[9].AIOutputTokens)
+	assert.Equal(t, float64(time.Date(2026, 3, 18, 14, 0, 0, 0, time.UTC).Unix()), got[9].Time)
 }
 
 func TestClaudeParse_BashEditDiffFiles(t *testing.T) {
@@ -324,10 +335,12 @@ func TestClaudeParse_TimestampLessMetadataPreservesTokens(t *testing.T) {
 
 			if beforeCutoff {
 				assert.Zero(t, got[0].AIInputTokens)
+				assert.Zero(t, got[0].AICacheWriteTokens)
 				assert.Zero(t, got[0].AICachedInputTokens)
 				assert.Zero(t, got[0].AIOutputTokens)
 			} else {
-				assert.Equal(t, int64(13), got[0].AIInputTokens)
+				assert.Equal(t, int64(11), got[0].AIInputTokens)
+				assert.Equal(t, int64(2), got[0].AICacheWriteTokens)
 				assert.Equal(t, int64(7), got[0].AICachedInputTokens)
 				assert.Equal(t, int64(12), got[0].AIOutputTokens)
 			}
@@ -603,9 +616,11 @@ func TestClaudeParse_ServiceTierIsNotSubscriptionPlan(t *testing.T) {
 		After: time.Date(2026, 3, 18, 11, 0, 0, 0, time.UTC),
 	}.Parse(ctx)
 	require.NoError(t, err)
-	require.Len(t, got, 1)
+	require.Len(t, got, 2)
 
-	assert.Empty(t, got[0].AISubscriptionPlan)
+	for _, h := range got {
+		assert.Empty(t, h.AISubscriptionPlan)
+	}
 }
 
 func TestClaudeParse_NewToolUseResultShapes(t *testing.T) {
@@ -664,15 +679,17 @@ func TestClaudeParse_NewToolUseResultShapes(t *testing.T) {
 	assert.Equal(t, heartbeat.AppType, got[0].EntityType)
 	assert.Equal(t, "claude-session", got[0].AISession)
 	assert.Equal(t, "/workspace", got[0].ProjectPathOverride)
-	assert.Equal(t, int64(3), got[0].AIInputTokens)
-	assert.Equal(t, int64(2), got[0].AIOutputTokens)
+	// Usage from the task result before it, which has no activity of its own.
+	assert.Equal(t, int64(13), got[0].AIInputTokens)
+	assert.Equal(t, int64(7), got[0].AIOutputTokens)
 	require.NotNil(t, got[0].IsWrite)
 	assert.False(t, *got[0].IsWrite)
 
 	assert.Equal(t, "Claude session", got[1].Entity)
 	assert.Equal(t, heartbeat.AppType, got[1].EntityType)
-	assert.Equal(t, int64(4), got[1].AIInputTokens)
-	assert.Equal(t, int64(1), got[1].AIOutputTokens)
+	// Includes usage from the search result before it.
+	assert.Equal(t, int64(13), got[1].AIInputTokens)
+	assert.Equal(t, int64(10), got[1].AIOutputTokens)
 
 	assert.Equal(t, "/workspace/main.go", got[2].Entity)
 	assert.Equal(t, heartbeat.FileType, got[2].EntityType)

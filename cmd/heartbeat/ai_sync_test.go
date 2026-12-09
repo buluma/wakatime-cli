@@ -78,6 +78,7 @@ func TestRunAISyncActivity_SendsAIHeartbeatsWithoutEntity(t *testing.T) {
 			AISession           string  `json:"ai_session"`
 			AIInputTokens       int64   `json:"ai_input_tokens"`
 			AICachedInputTokens int64   `json:"ai_cached_input_tokens"`
+			AICacheWriteTokens  int64   `json:"ai_cache_write_tokens"`
 			AIOutputTokens      int64   `json:"ai_output_tokens"`
 			Category            string  `json:"category"`
 			Language            *string `json:"language"`
@@ -97,7 +98,8 @@ func TestRunAISyncActivity_SendsAIHeartbeatsWithoutEntity(t *testing.T) {
 		assert.Equal(t, "myproject", *entities[0].Project)
 		require.NotNil(t, entities[0].AILineChange)
 		assert.Equal(t, -1, *entities[0].AILineChange)
-		assert.Equal(t, int64(3), entities[0].AIInputTokens)
+		assert.Equal(t, int64(1), entities[0].AIInputTokens)
+		assert.Equal(t, int64(2), entities[0].AICacheWriteTokens)
 		assert.Equal(t, int64(3), entities[0].AICachedInputTokens)
 		assert.Equal(t, int64(7), entities[0].AIOutputTokens)
 		assert.Equal(t, heartbeat.UserAgent(t.Context(), "claude-code/2.1.45"), entities[0].UserAgent)

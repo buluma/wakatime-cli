@@ -24,6 +24,7 @@ var remoteAddressRegex = regexp.MustCompile(`(?i)^((ssh|sftp)://)+(?P<credential
 type Heartbeat struct {
 	AILineChanges         *int       `json:"ai_line_changes,omitempty"`
 	AICachedInputTokens   int64      `json:"ai_cached_input_tokens,omitempty"`
+	AICacheWriteTokens    int64      `json:"ai_cache_write_tokens,omitempty"`
 	AISession             string     `json:"ai_session,omitempty"`
 	AISubscriptionPlan    string     `json:"ai_subscription_plan,omitempty"`
 	AIInputTokens         int64      `json:"ai_input_tokens,omitempty"`
@@ -65,9 +66,11 @@ type Heartbeat struct {
 type AITokens struct {
 	LastInput          int64
 	LastCachedInput    int64
+	LastCacheWrite     int64
 	LastOutput         int64
 	CurrentInput       int64
 	CurrentCachedInput int64
+	CurrentCacheWrite  int64
 	CurrentOutput      int64
 }
 
@@ -155,6 +158,11 @@ func NewWithAITokens(
 		cachedInputTokens = 0
 	}
 
+	cacheWriteTokens := aiTokens.CurrentCacheWrite - aiTokens.LastCacheWrite
+	if cacheWriteTokens < 0 {
+		cacheWriteTokens = 0
+	}
+
 	outputTokens := aiTokens.CurrentOutput - aiTokens.LastOutput
 	if outputTokens < 0 {
 		outputTokens = 0
@@ -163,6 +171,7 @@ func NewWithAITokens(
 	return Heartbeat{
 		AILineChanges:        aiLineChanges,
 		AICachedInputTokens:  cachedInputTokens,
+		AICacheWriteTokens:   cacheWriteTokens,
 		AISession:            aiSession,
 		AIInputTokens:        inputTokens,
 		AIOutputTokens:       outputTokens,

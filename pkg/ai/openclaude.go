@@ -39,13 +39,14 @@ func (g OpenClaude) Parse(ctx context.Context) (Heartbeats, error) {
 	}
 
 	for _, path := range paths {
-		parsed, err := claude.parseTranscriptWithPrefix(ctx, path, "openclaude:")
+		parsed, err := claude.parseTranscriptWithPrefix(ctx, path, "openclaude:", false)
 		if err != nil {
 			return nil, err
 		}
 
 		for i := range parsed {
 			parsed[i].AIInputTokens, parsed[i].AICachedInputTokens, parsed[i].AIOutputTokens = 0, 0, 0
+			parsed[i].AICacheWriteTokens = 0
 
 			parsed[i].Entity = strings.Replace(parsed[i].Entity, "Claude ", "OpenClaude ", 1)
 			if parsed[i].Entity == "Claude" {

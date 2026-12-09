@@ -76,6 +76,30 @@ func TestSyncCheckpointBoundary(t *testing.T) {
 	assert.Empty(t, p.filter(Heartbeats{h}))
 }
 
+// Checkpoints written before ai_cache_write_tokens (v2.28.4-waka.6 and older)
+// recorded Claude cache writes inside input. Re-emitting that boundary heartbeat
+// with the writes split out is not new usage.
+func TestSyncCheckpointBoundaryFromCheckpointWithoutCacheWrites(t *testing.T) {
+	stamp := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
+	h := heartbeat.Heartbeat{AISession: "session", Entity: "app", Time: heartbeatTimestamp(stamp),
+		AIInputTokens: 11, AICacheWriteTokens: 2, AICachedInputTokens: 7, AIOutputTokens: 12}
+
+	var old parserCheckpoint
+	require.NoError(t, json.Unmarshal([]byte(`{"cutoff":"2026-09-01T12:00:00Z","sessions":{"session":`+
+		`{"cutoff":"2026-09-01T12:00:00Z","boundary":{"`+checkpointHeartbeatKey(h)+`":`+
+		`[{"input":13,"cached":7,"output":12}]}}}}`), &old))
+
+	assert.Empty(t, old.filter(Heartbeats{h}))
+
+	// Real growth after the upgrade is still sent once, split as reported.
+	h.AIInputTokens, h.AICacheWriteTokens = 12, 5
+	got := old.filter(Heartbeats{h})
+	require.Len(t, got, 1)
+	assert.EqualValues(t, 3, got[0].AICacheWriteTokens)
+	assert.EqualValues(t, 1, got[0].AIInputTokens)
+	assert.Empty(t, old.filter(Heartbeats{h}))
+}
+
 func TestSyncCheckpointInvalidState(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "internal.cfg")
 	v := viper.New()
@@ -222,11 +246,11 @@ func TestClaudeTranscriptPrefixUsesPrefixedSessionCutoff(t *testing.T) {
 
 	g := Claude(ParserConfig{checkpoint: p})
 
-	got, err := g.parseTranscriptWithPrefix(t.Context(), path, "openclaude:")
+	got, err := g.parseTranscriptWithPrefix(t.Context(), path, "openclaude:", true)
 	require.NoError(t, err)
 	assert.Empty(t, got, "cutoff lookup must use the prefixed session id")
 
-	got, err = g.parseTranscriptWithPrefix(t.Context(), path, "")
+	got, err = g.parseTranscriptWithPrefix(t.Context(), path, "", true)
 	require.NoError(t, err)
 	assert.NotEmpty(t, got, "unprefixed session has no cutoff beyond the floor")
 }
@@ -359,8 +383,18 @@ func TestAISyncIndependentSessions(t *testing.T) {
 
 	second := sync()
 
+	// Claude sends usage logged after a session's last activity on the sync
+	// that reads it, so count its sessions across both syncs.
+	counted := append(Heartbeats{}, second...)
+
+	for _, h := range first {
+		if h.AISession == "slow" || h.AISession == "pending" {
+			counted = append(counted, h)
+		}
+	}
+
 	totals := make(map[string][3]int64)
-	for _, h := range second {
+	for _, h := range counted {
 		sum := totals[h.AISession]
 		sum[0] += h.AIInputTokens
 		sum[1] += h.AICachedInputTokens

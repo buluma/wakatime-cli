@@ -940,6 +940,7 @@ func dedupeIdentity(h heartbeat.Heartbeat) (string, float64) {
 		h.Category,
 		strconv.FormatInt(h.AIInputTokens, 10),
 		strconv.FormatInt(h.AICachedInputTokens, 10),
+		strconv.FormatInt(h.AICacheWriteTokens, 10),
 		strconv.FormatInt(h.AIOutputTokens, 10),
 		strconv.Itoa(h.AIPromptLength),
 		lines,
