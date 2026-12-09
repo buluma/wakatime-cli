@@ -231,13 +231,17 @@ func (p *parserCheckpoint) filter(hh Heartbeats) Heartbeats {
 
 		if timestamp.Equal(previous.Cutoff) && index < len(previous.Boundary[key]) {
 			old := previous.Boundary[key][index]
-			counts.Input = max(counts.Input, old.Input)
-			counts.Cached = max(counts.Cached, old.Cached)
+			// Compare input and cache writes together: checkpoints written before
+			// cache writes were sent separately count Claude cache writes as input.
+			input := max(counts.Input+counts.Write, old.Input+old.Write)
 			counts.Write = max(counts.Write, old.Write)
+			counts.Input = input - counts.Write
+			counts.Cached = max(counts.Cached, old.Cached)
 			counts.Output = max(counts.Output, old.Output)
-			h.AIInputTokens = counts.Input - old.Input
+			growth := input - old.Input - old.Write
+			h.AICacheWriteTokens = min(counts.Write-old.Write, growth)
+			h.AIInputTokens = growth - h.AICacheWriteTokens
 			h.AICachedInputTokens = counts.Cached - old.Cached
-			h.AICacheWriteTokens = counts.Write - old.Write
 
 			h.AIOutputTokens = counts.Output - old.Output
 			if h.AIInputTokens > 0 || h.AICachedInputTokens > 0 || h.AICacheWriteTokens > 0 || h.AIOutputTokens > 0 {

@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/wakatime/wakatime-cli/pkg/heartbeat"
 )
 
 // The fixtures below mirror the structure of real Claude Code transcripts
@@ -136,6 +137,8 @@ type claudeTestSync struct {
 	t      *testing.T
 	v      *viper.Viper
 	global time.Time
+	// sent holds the heartbeats the last run would send.
+	sent Heartbeats
 }
 
 func newClaudeTestSync(t *testing.T) *claudeTestSync {
@@ -173,6 +176,7 @@ func (s *claudeTestSync) run() claudeTestUsage {
 
 	heartbeats = state.filter(heartbeats)
 	checkpoints.PreviousGlobal = s.global
+	s.sent = heartbeats
 
 	var got claudeTestUsage
 
@@ -288,4 +292,127 @@ func TestClaudeParse_TokenTotalsForTranscriptLargerThanLineBudget(t *testing.T) 
 
 	got.add(sync.run())
 	assert.Equal(t, main.total, got, "every appended byte is read")
+}
+
+// checkpointFile is where loadSyncCheckpoints keeps this sync's state.
+func (s *claudeTestSync) checkpointFile() string {
+	path := s.v.GetString("internal-config")
+	return strings.TrimSuffix(path, filepath.Ext(path)) + "-ai-parsing.json"
+}
+
+// downgradeCheckpoint rewrites the checkpoint as v2.28.4-waka.6 stored it:
+// boundary token counts without "write", cache writes counted as input.
+func (s *claudeTestSync) downgradeCheckpoint() {
+	s.t.Helper()
+
+	raw, err := os.ReadFile(s.checkpointFile())
+	require.NoError(s.t, err)
+
+	var state map[string]any
+	require.NoError(s.t, json.Unmarshal(raw, &state))
+
+	for _, parser := range state["parsers"].(map[string]any) {
+		sessions, _ := parser.(map[string]any)["sessions"].(map[string]any)
+		for _, session := range sessions {
+			boundary, _ := session.(map[string]any)["boundary"].(map[string]any)
+			for _, counts := range boundary {
+				for _, c := range counts.([]any) {
+					entry := c.(map[string]any)
+					input, _ := entry["input"].(float64)
+					write, _ := entry["write"].(float64)
+
+					if input+write > 0 {
+						entry["input"] = input + write
+					}
+
+					delete(entry, "write")
+				}
+			}
+		}
+	}
+
+	raw, err = json.Marshal(state)
+	require.NoError(s.t, err)
+	require.NoError(s.t, os.WriteFile(s.checkpointFile(), raw, 0o600))
+}
+
+// The first sync after upgrading from v2.28.4-waka.6 resumes from that
+// version's checkpoint: it sends only usage logged after the checkpoint and
+// never repeats heartbeats sent before, even for a transcript larger than the
+// line budget that the old version read from its tail only.
+func TestClaudeParse_UpgradeFromCheckpointWithoutCacheWrites(t *testing.T) {
+	sync := newClaudeTestSync(t)
+	path := sync.path("s1.jsonl")
+
+	main := newClaudeTestTranscript(t, "s1", claudeTestClock())
+	main.turn(0)
+
+	padding := strings.Repeat("x", 1024*1024)
+	for range 12 {
+		main.line(map[string]any{"type": "attachment", "attachment": padding})
+	}
+
+	// The old version's last sync ended on this edit; usage logged with the
+	// edit line itself is the boundary heartbeat's own.
+	main.prompt("continue")
+	main.assistant(claudeTestUsage{2, 400, 9000, 30}, "thinking", "tool_use")
+	main.edit("/workspace/project/main.go")
+	main.write(path)
+
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	require.Greater(t, info.Size(), int64(maxTranscriptLineSize))
+
+	sync.run()
+	cutoff := heartbeatTime(sync.sent[len(sync.sent)-1].Time)
+	sync.downgradeCheckpoint()
+
+	before := main.total
+	main.bashNoOutput()
+	main.assistant(claudeTestUsage{1, 100, 9500, 60}, "text")
+	main.turn(1)
+	main.write(path)
+
+	got := sync.run()
+
+	want := main.total
+	want.input -= before.input
+	want.cacheWrite -= before.cacheWrite
+	want.cacheRead -= before.cacheRead
+	want.output -= before.output
+	assert.Equal(t, want, got, "only usage logged after the old checkpoint is sent")
+
+	for _, h := range sync.sent {
+		assert.True(t, heartbeatTime(h.Time).After(cutoff), "nothing at or before the old checkpoint is re-sent")
+	}
+}
+
+// The token-only heartbeat for usage after a transcript's last activity is
+// sent once: an unchanged transcript is not read again, and re-reading it
+// after its mtime changes or a line without usage is appended sends nothing.
+func TestClaudeParse_TokenFlushIsSentOnce(t *testing.T) {
+	sync := newClaudeTestSync(t)
+	path := sync.path("s1.jsonl")
+
+	main := newClaudeTestTranscript(t, "s1", claudeTestClock())
+	main.turn(0)
+	main.write(path)
+
+	assert.Equal(t, main.total, sync.run())
+
+	last := sync.sent[len(sync.sent)-1]
+	assert.Equal(t, heartbeat.AppType, last.EntityType)
+	assert.Zero(t, last.AIPromptLength, "the transcript ends with usage, so the last heartbeat is the flush")
+
+	assert.Empty(t, sync.run(), "unchanged transcript")
+
+	touched := time.Now().Add(time.Minute)
+	require.NoError(t, os.Chtimes(path, touched, touched))
+	assert.Equal(t, claudeTestUsage{}, sync.run())
+	assert.Empty(t, sync.sent, "re-read after an mtime change")
+
+	main.line(map[string]any{"type": "attachment", "attachment": "x"})
+	main.write(path)
+	assert.Equal(t, claudeTestUsage{}, sync.run())
+	assert.Empty(t, sync.sent, "re-read after a line without usage")
 }
