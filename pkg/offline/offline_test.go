@@ -8,11 +8,15 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/spf13/viper"
+	"github.com/wakatime/wakatime-cli/pkg/api"
 	"github.com/wakatime/wakatime-cli/pkg/heartbeat"
 	"github.com/wakatime/wakatime-cli/pkg/ini"
 	"github.com/wakatime/wakatime-cli/pkg/offline"
@@ -712,6 +716,50 @@ func TestSync_APIError(t *testing.T) {
 	assert.JSONEq(t, string(dataPy), stored[1].Heartbeat)
 
 	assert.Equal(t, 1, numCalls)
+}
+
+// A server that answers a bulk request with a plain 400 rejects the whole
+// batch. Expired heartbeats in it must not be requeued, or the oldest batch
+// would fail on every sync and block everything queued after it.
+func TestSync_BadRequestDropsExpiredHeartbeats(t *testing.T) {
+	var numCalls int
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		numCalls++
+
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer server.Close()
+
+	f, err := os.CreateTemp(t.TempDir(), "")
+	require.NoError(t, err)
+
+	defer f.Close()
+
+	expired := testHeartbeats()[:2]
+	for i := range expired {
+		expired[i].Time = float64(time.Now().Add(-api.HeartbeatMaxAge - time.Hour).Unix())
+	}
+
+	recent := testHeartbeats()[2]
+	recent.Time = float64(time.Now().Add(-time.Hour).Unix())
+
+	_, err = offline.QueueOnly{Filepath: f.Name()}.SendHeartbeats(t.Context(), append(slices.Clone(expired), recent))
+	require.NoError(t, err)
+
+	client := api.NewClient(server.URL)
+
+	err = offline.Sync(t.Context(), f.Name(), 10)(client.SendHeartbeats)
+
+	var errbadRequest api.ErrBadRequest
+
+	require.ErrorAs(t, err, &errbadRequest)
+	assert.Equal(t, 1, numCalls)
+
+	queued, err := offline.ReadHeartbeats(t.Context(), f.Name(), 10)
+	require.NoError(t, err)
+	require.Len(t, queued, 1)
+	assert.Equal(t, recent.Entity, queued[0].Entity)
 }
 
 func TestSync_APIErrorBulkNested(t *testing.T) {
