@@ -10,10 +10,16 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/wakatime/wakatime-cli/pkg/heartbeat"
 	"github.com/wakatime/wakatime-cli/pkg/log"
 )
+
+// HeartbeatMaxAge is the age beyond which a heartbeat in a bulk request the
+// API rejected as a whole is considered permanently rejected. It matches
+// Wakapi's default heartbeat_max_age.
+const HeartbeatMaxAge = 168 * time.Hour
 
 // SendHeartbeats sends a bulk of heartbeats to the wakatime api and returns the result.
 // The API does not guarantuee the setting of the Heartbeat property of the result.
@@ -54,9 +60,7 @@ func (c *Client) SendHeartbeats(ctx context.Context, heartbeats []heartbeat.Hear
 			// so destinations are delivered and retried independently.
 			logger.Debugf("failed sending %d heartbeat(s) to %s: %s", len(hh), url, err)
 
-			for _, h := range hh {
-				results = append(results, heartbeat.Result{Errors: []string{err.Error()}, Heartbeat: h})
-			}
+			results = append(results, failedResults(ctx, url, hh, err)...)
 
 			if firstErr == nil {
 				firstErr = err
@@ -77,6 +81,46 @@ func (c *Client) SendHeartbeats(ctx context.Context, heartbeats []heartbeat.Hear
 	}
 
 	return results, firstErr
+}
+
+// failedResults reports every heartbeat of a failed request as undelivered,
+// so it is retried. The exception is a plain 400 for the whole request: the
+// server rejected the batch itself, and Wakapi does so when every heartbeat
+// in it is older than its max age. Heartbeats older than HeartbeatMaxAge get
+// status 400 there, so they are not requeued and cannot block the offline
+// queue forever. Newer heartbeats are still retried, because the 400 may
+// have another cause; once they expire, they are dropped too.
+func failedResults(ctx context.Context, url string, hh []heartbeat.Heartbeat, err error) []heartbeat.Result {
+	var (
+		results  = make([]heartbeat.Result, 0, len(hh))
+		expired  int
+		errBadRq ErrBadRequest
+	)
+
+	badRequest := errors.As(err, &errBadRq)
+	cutoff := float64(time.Now().Add(-HeartbeatMaxAge).Unix())
+
+	for _, h := range hh {
+		result := heartbeat.Result{Errors: []string{err.Error()}, Heartbeat: h}
+
+		if badRequest && h.Time < cutoff {
+			result.Status = http.StatusBadRequest
+			expired++
+		}
+
+		results = append(results, result)
+	}
+
+	if expired > 0 {
+		log.Extract(ctx).Warnf(
+			"dropping %d heartbeat(s) older than %s after a bad request response from %q, they will not be retried",
+			expired,
+			HeartbeatMaxAge,
+			url,
+		)
+	}
+
+	return results
 }
 
 func (c *Client) sendHeartbeats(ctx context.Context, url string, hh []heartbeat.Heartbeat) ([]heartbeat.Result, error) {

@@ -238,6 +238,96 @@ func TestClient_SendHeartbeats_ErrBadRequest(t *testing.T) {
 	assert.Equal(t, 1, numCalls)
 }
 
+func TestClient_SendHeartbeats_ErrBadRequest_ExpiredHeartbeats(t *testing.T) {
+	now := float64(time.Now().Unix())
+	expired := now - (api.HeartbeatMaxAge + time.Hour).Seconds()
+	recent := now - time.Hour.Seconds()
+
+	tests := map[string]struct {
+		Times    []float64
+		Statuses []int
+	}{
+		"all expired": {
+			Times:    []float64{expired, expired - 60},
+			Statuses: []int{http.StatusBadRequest, http.StatusBadRequest},
+		},
+		"all recent": {
+			Times:    []float64{recent, recent - 60},
+			Statuses: []int{0, 0},
+		},
+		"mixed": {
+			Times:    []float64{expired, recent},
+			Statuses: []int{http.StatusBadRequest, 0},
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			url, router, close := setupTestServer()
+			defer close()
+
+			router.HandleFunc("/users/current/heartbeats.bulk", func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusBadRequest)
+			})
+
+			hh := testHeartbeats()
+			for i := range hh {
+				hh[i].Time = test.Times[i]
+			}
+
+			c := api.NewClient(url)
+
+			results, err := c.SendHeartbeats(t.Context(), hh)
+
+			var errbadRequest api.ErrBadRequest
+
+			require.ErrorAs(t, err, &errbadRequest)
+			require.Len(t, results, len(hh))
+
+			for i, result := range results {
+				assert.Equal(t, hh[i], result.Heartbeat)
+				assert.Equal(t, test.Statuses[i], result.Status)
+				assert.NotEmpty(t, result.Errors)
+			}
+		})
+	}
+}
+
+func TestClient_SendHeartbeats_ExpiredHeartbeatsRetriedOnOtherErrors(t *testing.T) {
+	tests := map[string]int{
+		"unauthorized":          http.StatusUnauthorized,
+		"forbidden":             http.StatusForbidden,
+		"too many requests":     http.StatusTooManyRequests,
+		"internal server error": http.StatusInternalServerError,
+	}
+
+	for name, status := range tests {
+		t.Run(name, func(t *testing.T) {
+			url, router, close := setupTestServer()
+			defer close()
+
+			router.HandleFunc("/users/current/heartbeats.bulk", func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(status)
+			})
+
+			hh := testHeartbeats()
+			for i := range hh {
+				hh[i].Time = float64(time.Now().Add(-api.HeartbeatMaxAge - time.Hour).Unix())
+			}
+
+			c := api.NewClient(url)
+
+			results, err := c.SendHeartbeats(t.Context(), hh)
+			require.Error(t, err)
+			require.Len(t, results, len(hh))
+
+			for _, result := range results {
+				assert.Zero(t, result.Status)
+			}
+		})
+	}
+}
+
 func TestClient_SendHeartbeats_InvalidUrl(t *testing.T) {
 	c := api.NewClient("invalid-url")
 
