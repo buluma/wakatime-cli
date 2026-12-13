@@ -43,7 +43,11 @@ type (
 		seenUsage                     map[string]bool
 		usageOwner                    string
 		pendingPatches                map[string]codexPendingPatch
-		pendingUserStart              int // Consecutive prompt range, local to this transcript.
+		patchedFiles                  map[string]bool   // Files edited through apply_patch, see trackPatchedFiles.
+		patchedFilesLoaded            bool              // Whether patches before start were read.
+		lastCommits                   map[string]string // Latest commit per repository and branch, for amends.
+		start                         int64             // Offset this parse began at.
+		pendingUserStart              int               // Consecutive prompt range, local to this transcript.
 		pendingUserEnd                int
 		subscriptionPlan              string
 		model                         string
@@ -100,6 +104,7 @@ type (
 		CallID  *string         `json:"call_id"`
 		Success *bool           `json:"success"`
 		Output  json.RawMessage `json:"output"`
+		Item    *codexItem      `json:"item"`
 	}
 
 	codexPayloadRateLimits struct {
@@ -496,7 +501,8 @@ func (g Codex) parseTranscriptFrom(ctx context.Context, transcript string, start
 
 	seen, _ := ctx.Value(codexSeenUsageKey{}).(map[string]bool)
 	state := codexParseState{seenUsage: seen, usageOwner: firstNonEmptyString(session.parentID, session.id),
-		pendingPatches: make(map[string]codexPendingPatch),
+		pendingPatches: make(map[string]codexPendingPatch), patchedFiles: make(map[string]bool),
+		lastCommits: make(map[string]string), start: start,
 	}
 
 	if g.checkpoint != nil {
@@ -640,6 +646,13 @@ func (g Codex) handleTranscriptLine(
 	state.trackModel(logLine)
 	g.backfillUserModel(logLine, *session, state)
 	state.trackUserMessage(logLine)
+
+	state.trackPatchedFiles(logLine.Payload, session.cwd)
+
+	if commitHeartbeats, handled := g.handleShellCommits(logger, transcript, logLine, *session, state); handled {
+		state.heartbeats = append(state.heartbeats, commitHeartbeats...)
+		return
+	}
 
 	if patchHeartbeats, handled := g.handlePendingPatch(logLine, *session, state); handled {
 		if !logLine.Timestamp.IsZero() && timestampAtOrAfterCutoff(logLine.Timestamp, g.After) {
