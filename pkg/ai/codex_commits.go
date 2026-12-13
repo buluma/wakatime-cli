@@ -200,7 +200,13 @@ func codexItemCwd(cwd string) string {
 		return ""
 	}
 
-	return parsed.Path
+	// Windows paths arrive as file:///C:/Users/me/repo.
+	path := parsed.Path
+	if len(path) >= 3 && path[0] == '/' && path[2] == ':' {
+		path = path[1:]
+	}
+
+	return filepath.FromSlash(path)
 }
 
 // codexCommandDirs lists the directories a commit could have run in, the most

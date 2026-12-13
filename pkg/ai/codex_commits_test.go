@@ -3,6 +3,7 @@ package ai_test
 import (
 	"context"
 	"encoding/json"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,7 +25,7 @@ func TestCodexParse_CountsLinesFromShellCommits(t *testing.T) {
 	sha := codexTestCommit(t, repo, "shell edit")
 
 	writeCodexTestTranscript(t, "session.jsonl",
-		`{"timestamp":"2026-10-03T07:00:00Z","type":"session_meta","payload":{"id":"session","cwd":"/elsewhere"}}`,
+		codexTestSessionMeta(t, "/elsewhere"),
 		codexTestCommandLine(t, "2026-10-03T07:01:00Z", repo,
 			"cat > notes.txt <<'EOF'\none\nEOF\ngit add -A && git commit -m 'shell edit'",
 			"[main "+sha[:7]+"] shell edit\n 2 files changed, 4 insertions(+), 1 deletion(-)\n"),
@@ -55,7 +56,7 @@ func TestCodexParse_ShellCommitSkipsFilesCountedByApplyPatch(t *testing.T) {
 	sha := codexTestCommit(t, repo, "mixed edit")
 
 	writeCodexTestTranscript(t, "session.jsonl",
-		`{"timestamp":"2026-10-03T07:00:00Z","type":"session_meta","payload":{"id":"session","cwd":"`+repo+`"}}`,
+		codexTestSessionMeta(t, repo),
 		`{"timestamp":"2026-10-03T07:00:30Z","type":"response_item","payload":{"type":"custom_tool_call",`+
 			`"name":"apply_patch","call_id":"patch-1",`+
 			`"input":"*** Begin Patch\n*** Add File: patched.go\n+package demo\n*** End Patch"}}`,
@@ -82,7 +83,7 @@ func TestCodexParse_ShellCommitIgnoresOutputWithoutCommitCommand(t *testing.T) {
 	sha := codexTestCommit(t, repo, "someone else")
 
 	writeCodexTestTranscript(t, "session.jsonl",
-		`{"timestamp":"2026-10-03T07:00:00Z","type":"session_meta","payload":{"id":"session","cwd":"`+repo+`"}}`,
+		codexTestSessionMeta(t, repo),
 		codexTestCommandLine(t, "2026-10-03T07:01:00Z", repo, "git cherry-pick "+sha,
 			"[main "+sha[:7]+"] someone else\n"),
 		codexTestCommandLine(t, "2026-10-03T07:02:00Z", repo, "git commit --amend --no-edit",
@@ -108,7 +109,7 @@ func TestCodexParse_ShellCommitAmendCountsOnlyTheAmendment(t *testing.T) {
 	amended := strings.TrimSpace(codexTestGit(t, repo, "rev-parse", "HEAD"))
 
 	writeCodexTestTranscript(t, "session.jsonl",
-		`{"timestamp":"2026-10-03T07:00:00Z","type":"session_meta","payload":{"id":"session","cwd":"`+repo+`"}}`,
+		codexTestSessionMeta(t, repo),
 		codexTestCommandLine(t, "2026-10-03T07:01:00Z", repo, "git commit -m first", "[main "+first[:7]+"] first\n"),
 		codexTestCommandLine(t, "2026-10-03T07:02:00Z", repo, "git commit --amend --no-edit",
 			"[main "+amended[:7]+"] first\n"),
@@ -131,7 +132,7 @@ func TestCodexParse_CountsEachShellCommitOnABranch(t *testing.T) {
 	second := codexTestCommit(t, repo, "second")
 
 	writeCodexTestTranscript(t, "session.jsonl",
-		`{"timestamp":"2026-10-03T07:00:00Z","type":"session_meta","payload":{"id":"session","cwd":"`+repo+`"}}`,
+		codexTestSessionMeta(t, repo),
 		codexTestCommandLine(t, "2026-10-03T07:01:00Z", repo, "git commit -m first", "[main "+first[:7]+"] first\n"),
 		codexTestCommandLine(t, "2026-10-03T07:02:00Z", repo, "git commit -m second", "[main "+second[:7]+"] second\n"),
 	)
@@ -151,7 +152,7 @@ func TestCodexParse_ShellCommitFindsRepoFromCdInCommand(t *testing.T) {
 	sha := codexTestCommit(t, repo, "elsewhere")
 
 	writeCodexTestTranscript(t, "session.jsonl",
-		`{"timestamp":"2026-10-03T07:00:00Z","type":"session_meta","payload":{"id":"session","cwd":"/elsewhere"}}`,
+		codexTestSessionMeta(t, "/elsewhere"),
 		codexTestCommandLine(t, "2026-10-03T07:01:00Z", t.TempDir(), "cd "+repo+" && git commit -am elsewhere",
 			"[main "+sha[:7]+"] elsewhere\n"),
 	)
@@ -173,7 +174,7 @@ func codexTestCommandLine(t *testing.T, timestamp string, cwd string, command st
 			"item": map[string]any{
 				"type":              "CommandExecution",
 				"command":           []string{"/bin/zsh", "-lc", command},
-				"cwd":               "file://" + cwd,
+				"cwd":               codexTestFileURI(cwd),
 				"aggregated_output": output,
 				"exit_code":         0,
 				"status":            "completed",
@@ -183,6 +184,25 @@ func codexTestCommandLine(t *testing.T, timestamp string, cwd string, command st
 	require.NoError(t, err)
 
 	return string(line)
+}
+
+func codexTestSessionMeta(t *testing.T, cwd string) string {
+	t.Helper()
+
+	line, err := json.Marshal(map[string]any{
+		"timestamp": "2026-10-03T07:00:00Z",
+		"type":      "session_meta",
+		"payload":   map[string]any{"id": "session", "cwd": cwd},
+	})
+	require.NoError(t, err)
+
+	return string(line)
+}
+
+// codexTestFileURI builds the file URI Codex records as a command's cwd,
+// such as file:///Users/me/repo or file:///C:/Users/me/repo.
+func codexTestFileURI(path string) string {
+	return (&url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(path), "/")}).String()
 }
 
 func codexTestLineChanges(heartbeats ai.Heartbeats) map[string]int {

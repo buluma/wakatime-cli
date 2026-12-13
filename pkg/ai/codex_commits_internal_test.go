@@ -3,6 +3,7 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -42,20 +43,29 @@ func TestCodexParseTranscriptFrom_ShellCommitSkipsFilesPatchedBeforeStart(t *tes
 	git("commit", "-q", "-m", "work")
 	sha := git("rev-parse", "HEAD")
 
+	cwd := &url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(repo), "/")}
+
 	command, err := json.Marshal(map[string]any{
 		"timestamp": "2026-10-03T07:05:00Z",
 		"type":      "event_msg",
 		"payload": map[string]any{"type": "item_completed", "item": map[string]any{
 			"type":              "CommandExecution",
 			"command":           []string{"/bin/zsh", "-lc", "git commit -am work"},
-			"cwd":               "file://" + repo,
+			"cwd":               cwd.String(),
 			"aggregated_output": "[main " + sha[:7] + "] work\n",
 		}},
 	})
 	require.NoError(t, err)
 
+	meta, err := json.Marshal(map[string]any{
+		"timestamp": "2026-10-03T07:00:00Z",
+		"type":      "session_meta",
+		"payload":   map[string]any{"id": "session", "cwd": repo},
+	})
+	require.NoError(t, err)
+
 	earlier := strings.Join([]string{
-		`{"timestamp":"2026-10-03T07:00:00Z","type":"session_meta","payload":{"id":"session","cwd":"` + repo + `"}}`,
+		string(meta),
 		`{"timestamp":"2026-10-03T07:01:00Z","type":"response_item","payload":{"type":"custom_tool_call",` +
 			`"name":"apply_patch","call_id":"patch-1",` +
 			`"input":"*** Begin Patch\n*** Add File: patched.go\n+package demo\n*** End Patch"}}`,
